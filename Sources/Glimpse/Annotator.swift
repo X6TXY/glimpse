@@ -498,6 +498,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// Demo hook: adds a ready-made shape as if it had just been drawn.
+    func demoAdd(_ shape: Shape) {
+        shapes.append(shape)
+        needsDisplay = true
+    }
+
     /// Test hook: adds one of every shape, then exercises move + undo and leaves one shape selected.
     func addSamples() {
         let w = image.size.width, h = image.size.height
@@ -736,6 +742,14 @@ final class Annotator: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
     }
+
+    // Demo hooks for the scripted launch-video session.
+    func demoAdd(_ shape: Shape) { canvas.demoAdd(shape) }
+    func demoTool(_ tool: Tool) { state.tool = tool }
+    func demoColor(_ color: NSColor) { state.color = color }
+    func demoBackground(_ index: Int) { state.background = index }
+    func snapshot() -> Data? { window.contentView?.snapshotPNG() }
+    func export() -> Data? { canvas.exportPNG() }
 
     /// Test hook: sample shapes + background, returns (window snapshot, exported image).
     func selfTest(addShapes: Bool = true) -> (Data?, Data?) {

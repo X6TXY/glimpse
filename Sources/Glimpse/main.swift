@@ -55,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             selfTest(outDir: URL(fileURLWithPath: args[i + 1]))
             return
         }
+        if let i = args.firstIndex(of: "--demo"), args.count > i + 2 {
+            registerShortcuts()
+            demo(outDir: URL(fileURLWithPath: args[i + 1]), stashShots: URL(fileURLWithPath: args[i + 2]))
+            return
+        }
         if let i = args.firstIndex(of: "--trim"), args.count > i + 2 {
             Task {
                 let ok = await Video.trim(from: URL(fileURLWithPath: args[i + 1]), to: URL(fileURLWithPath: args[i + 2]),
@@ -431,6 +436,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let poster = await Video.poster(file)
             self.overlays.add(url: file, poster: poster?.image, duration: poster?.duration ?? 0)
         }
+    }
+
+    // MARK: Demo
+
+    /// Plays a scripted session in the real windows and writes one PNG per step, for the launch video.
+    /// `stashShots` holds renders of Stash that are composed into the "desktop" being captured.
+    private func demo(outDir: URL, stashShots: URL) {
+        let size = NSSize(width: 1600, height: 1000)
+        let panel = NSImage(contentsOf: stashShots.appendingPathComponent("browse-1.png"))
+        let preview = NSImage(contentsOf: stashShots.appendingPathComponent("preview-1.png"))
+        let desktop = NSImage(size: size, flipped: false) { rect in
+            NSGradient(colors: [NSColor(srgbRed: 0.16, green: 0.20, blue: 0.42, alpha: 1), NSColor(srgbRed: 0.45, green: 0.30, blue: 0.62, alpha: 1),
+                                NSColor(srgbRed: 0.95, green: 0.55, blue: 0.45, alpha: 1)])?.draw(in: rect, angle: 60)
+            NSColor.black.withAlphaComponent(0.35).setFill()
+            NSRect(x: 0, y: 972, width: 1600, height: 28).fill() // menu bar
+            preview?.draw(in: NSRect(x: 420, y: 340, width: 760, height: 440))
+            panel?.draw(in: NSRect(x: 20, y: 20, width: 1560, height: 292))
+            return true
+        }
+        let url = outDir.appendingPathComponent("desktop.png")
+        guard let tiff = desktop.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
+        try? png.write(to: url)
+        guard let annotator = Annotator.open(url: url) else { exit(1) }
+
+        func shape(_ tool: Tool, _ a: CGPoint, _ b: CGPoint, _ color: NSColor, text: String = "", number: Int = 0) -> Shape {
+            var s = Shape(tool: tool, points: tool == .text || tool == .counter ? [a] : [a, b], color: color, width: 4)
+            s.text = text
+            s.number = number
+            return s
+        }
+        let z = CGPoint.zero
+        let shapes: [(Tool, Shape)] = [
+            (.rect, shape(.rect, CGPoint(x: 28, y: 32), CGPoint(x: 254, y: 258), .systemOrange)),
+            (.arrow, shape(.arrow, CGPoint(x: 540, y: 322), CGPoint(x: 266, y: 248), .systemRed)),
+            (.text, shape(.text, CGPoint(x: 552, y: 300), z, .systemRed, text: "Selected clip")),
+            (.ellipse, shape(.ellipse, CGPoint(x: 24, y: 266), CGPoint(x: 258, y: 308), .systemGreen)),
+            (.counter, shape(.counter, CGPoint(x: 292, y: 287), z, .systemBlue, number: 1)),
+            (.highlight, shape(.highlight, CGPoint(x: 428, y: 744), CGPoint(x: 1172, y: 778), .systemYellow)),
+            (.counter, shape(.counter, CGPoint(x: 1204, y: 761), z, .systemBlue, number: 2)),
+            (.pixelate, shape(.pixelate, CGPoint(x: 262, y: 108), CGPoint(x: 448, y: 176), .systemRed)),
+        ]
+
+        // Capture list, filled one card at a time.
+        let listModel = OverlayModel()
+        let list = NSHostingView(rootView: OverlayListView(model: listModel) { _, _ in })
+        list.sizingOptions = []
+        list.frame = NSRect(x: 0, y: 0, width: 272, height: 760)
+        let listWindow = NSWindow(contentRect: list.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        listWindow.contentView = list
+
+        var steps: [(String, () -> Void)] = [("edit-00", { annotator.demoTool(.arrow) })]
+        for (i, entry) in shapes.enumerated() {
+            steps.append((String(format: "edit-%02d", i + 1), {
+                annotator.demoTool(entry.0)
+                annotator.demoColor(entry.1.color)
+                annotator.demoAdd(entry.1)
+            }))
+        }
+        steps.append(("bg-1", { annotator.demoTool(.select); annotator.demoBackground(2) }))
+        steps.append(("bg-2", { annotator.demoBackground(1) }))
+        steps.append(("bg-3", { annotator.demoBackground(4) }))
+
+        func run(_ i: Int) {
+            guard i < steps.count else { finish(); return }
+            steps[i].1()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                try? annotator.snapshot()?.write(to: outDir.appendingPathComponent("\(steps[i].0).png"))
+                run(i + 1)
+            }
+        }
+
+        func finish() {
+            let exported = annotator.export()
+            try? exported?.write(to: outDir.appendingPathComponent("export.png"))
+            let annotated = exported.flatMap { NSImage(data: $0) } ?? desktop
+            let items: [OverlayItem] = [
+                OverlayItem(url: url, image: desktop),
+                OverlayItem(url: url, image: annotated),
+                OverlayItem(url: url, image: desktop, duration: 42),
+                OverlayItem(url: url, image: preview ?? desktop),
+            ]
+            func addItem(_ n: Int) {
+                guard n < items.count else {
+                    SettingsWindow.show(title: "Glimpse Settings")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        try? SettingsWindow.snapshot()?.write(to: outDir.appendingPathComponent("settings.png"))
+                        exit(0)
+                    }
+                    return
+                }
+                listModel.items.append(items[n])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    try? list.snapshotPNG()?.write(to: outDir.appendingPathComponent("list-\(n + 1).png"))
+                    addItem(n + 1)
+                }
+            }
+            addItem(0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { run(0) }
     }
 
     // MARK: Self-test

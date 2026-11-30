@@ -7,6 +7,10 @@ dependencies.
 
 ![Annotation editor](docs/editor.png)
 
+[![Watch the Glimpse launch video](docs/launch-poster.png)](docs/launch.mp4)
+
+▶ **[Watch the 25-second launch video](docs/launch.mp4)** — it is recorded from the real app.
+
 ## What it does
 
 - Capture an area, a window or the whole screen; repeat the previous area; self-timer.
