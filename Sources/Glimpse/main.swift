@@ -355,7 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Recording
 
     private func setIdleIcon() {
-        statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Glimpse")
+        statusItem.button?.image = MenuIcon.glimpse
+        statusItem.button?.setAccessibilityLabel("Glimpse")
         statusItem.button?.contentTintColor = nil
         statusItem.button?.title = ""
     }
@@ -452,6 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? png.write(to: url)
 
         SettingsWindow.show(title: "Glimpse Settings")
+        try? MenuIcon.preview(MenuIcon.glimpse)?.write(to: outDir.appendingPathComponent("menu-glimpse.png"))
         let annotator = Annotator.open(url: url)
         let listModel = OverlayModel()
         listModel.items = (0..<7).map { i in OverlayItem(url: url, image: sample, duration: i == 0 ? 83 : nil) }
