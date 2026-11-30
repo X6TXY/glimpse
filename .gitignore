@@ -1,0 +1,5 @@
+.build/
+build/
+# private signing key + its password — never commit
+.signing/
+.DS_Store
