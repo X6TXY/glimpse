@@ -5,8 +5,13 @@ import CoreImage
 import SwiftUI
 
 enum Tool: String, CaseIterable, Identifiable {
-    case select, arrow, rect, ellipse, line, pen, highlight, text, counter, pixelate
+    case select, arrow, rect, fill, ellipse, line, pen, highlight, text, counter, spotlight, pixelate, blur, crop
+    /// Another picture placed on the canvas (dropped or added); not a drawing tool.
+    case image
     var id: String { rawValue }
+
+    /// Tools offered in the toolbar.
+    static var drawing: [Tool] { allCases.filter { $0 != .image } }
 
     var symbol: String {
         switch self {
@@ -20,6 +25,11 @@ enum Tool: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .counter: return "1.circle"
         case .pixelate: return "square.grid.3x3.fill"
+        case .fill: return "rectangle.fill"
+        case .spotlight: return "flashlight.on.fill"
+        case .blur: return "drop.halffull"
+        case .crop: return "crop"
+        case .image: return "photo"
         }
     }
 
@@ -36,6 +46,11 @@ enum Tool: String, CaseIterable, Identifiable {
         case .text: return "t"
         case .counter: return "c"
         case .pixelate: return "b"
+        case .fill: return "f"
+        case .spotlight: return "s"
+        case .blur: return "u"
+        case .crop: return "k"
+        case .image: return ""
         }
     }
 
@@ -51,6 +66,11 @@ enum Tool: String, CaseIterable, Identifiable {
         case .text: return "Text"
         case .counter: return "Counter"
         case .pixelate: return "Pixelate"
+        case .fill: return "Filled Rectangle (redact)"
+        case .spotlight: return "Spotlight"
+        case .blur: return "Blur"
+        case .crop: return "Crop (Esc removes it)"
+        case .image: return "Image"
         }
     }
 }
@@ -62,6 +82,7 @@ struct Shape {
     var width: CGFloat
     var text = ""
     var number = 0
+    var picture: NSImage?
 
     static func fontSize(_ width: CGFloat) -> CGFloat { 14 + width * 3 }
     var counterRadius: CGFloat { 10 + width * 1.5 }
@@ -122,6 +143,7 @@ final class AnnotState: ObservableObject {
     var copy: () -> Void = {}
     var save: () -> Void = {}
     var done: () -> Void = {}
+    var addImage: () -> Void = {}
 
     static let palette: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .black, .white]
 
@@ -199,7 +221,7 @@ struct ToolbarView: View {
     var body: some View {
         HStack(spacing: 10) {
             ToolGroup {
-                ForEach(Tool.allCases) { tool in
+                ForEach(Tool.drawing) { tool in
                     IconButton(symbol: tool.symbol, help: "\(tool.help) (\(tool.key.uppercased()))", active: state.tool == tool) {
                         state.tool = tool
                     }
@@ -246,6 +268,10 @@ struct ToolbarView: View {
             }
             .menuStyle(.borderlessButton).fixedSize().help("Background")
 
+            ToolGroup {
+                IconButton(symbol: "photo.badge.plus", help: "Combine: add another image (or drop one onto the canvas)") { state.addImage() }
+            }
+
             Spacer(minLength: 8)
 
             ToolGroup {
@@ -267,10 +293,18 @@ struct ToolbarView: View {
 final class CanvasView: NSView, NSTextFieldDelegate {
     let image: NSImage
     let cg: CGImage
-    let scale: CGFloat
+    private(set) var scale: CGFloat
     let state: AnnotState
     /// Margin around the image (image points); holds the optional background.
     let pad: CGFloat
+    /// Area covered by the screenshot and every combined image, in image points (the screenshot is at 0,0).
+    private(set) var content: CGRect
+    /// Called when combining images changed `content`, so the window can resize.
+    var onContentChange: () -> Void = {}
+    private var resizing = false
+    private var pixelCache: [ObjectIdentifier: CGImage] = [:]
+    private var blurCache: [ObjectIdentifier: CGImage] = [:]
+    private lazy var blurred: CGImage? = CanvasView.blur(cg)
 
     private var shapes: [Shape] = []
     private var undoStack: [[Shape]] = []
@@ -285,7 +319,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var exporting = false
     private var bag: Set<AnyCancellable> = []
 
-    private lazy var pixellated: CGImage? = {
+    private lazy var pixellated: CGImage? = CanvasView.pixellate(cg)
+
+    static func pixellate(_ cg: CGImage) -> CGImage? {
         let ci = CIImage(cgImage: cg)
         guard let f = CIFilter(name: "CIPixellate") else { return nil }
         f.setValue(ci, forKey: kCIInputImageKey)
@@ -293,7 +329,32 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         f.setValue(CIVector(x: 0, y: 0), forKey: kCIInputCenterKey)
         guard let out = f.outputImage?.cropped(to: ci.extent) else { return nil }
         return CIContext().createCGImage(out, from: ci.extent)
-    }()
+    }
+
+    static func blur(_ cg: CGImage) -> CGImage? {
+        let ci = CIImage(cgImage: cg)
+        guard let f = CIFilter(name: "CIGaussianBlur") else { return nil }
+        f.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+        f.setValue(max(8, CGFloat(cg.width) / 120), forKey: kCIInputRadiusKey)
+        guard let out = f.outputImage?.cropped(to: ci.extent) else { return nil }
+        return CIContext().createCGImage(out, from: ci.extent)
+    }
+
+    private func blurred(_ picture: NSImage) -> CGImage? {
+        let key = ObjectIdentifier(picture)
+        if let hit = blurCache[key] { return hit }
+        guard let cg = picture.cgImage(forProposedRect: nil, context: nil, hints: nil), let out = CanvasView.blur(cg) else { return nil }
+        blurCache[key] = out
+        return out
+    }
+
+    private func pixellated(_ picture: NSImage) -> CGImage? {
+        let key = ObjectIdentifier(picture)
+        if let hit = pixelCache[key] { return hit }
+        guard let cg = picture.cgImage(forProposedRect: nil, context: nil, hints: nil), let pix = CanvasView.pixellate(cg) else { return nil }
+        pixelCache[key] = pix
+        return pix
+    }
 
     init(image: NSImage, cg: CGImage, scale: CGFloat, state: AnnotState) {
         self.image = image
@@ -301,8 +362,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         self.scale = scale
         self.state = state
         pad = CanvasView.padding(for: image.size)
+        content = CGRect(origin: .zero, size: image.size)
         super.init(frame: NSRect(x: 0, y: 0, width: (image.size.width + pad * 2) * scale,
                                  height: (image.size.height + pad * 2) * scale))
+        registerForDraggedTypes([.fileURL, .png, .tiff])
         state.$background.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.needsDisplay = true }.store(in: &bag)
         state.$tool.dropFirst().receive(on: RunLoop.main).sink { [weak self] tool in
             if tool != .select { self?.selected = nil; self?.needsDisplay = true }
@@ -313,6 +376,80 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Canvas size in view points for a given scale.
+    func viewSize(at scale: CGFloat) -> NSSize {
+        NSSize(width: (content.width + pad * 2) * scale, height: (content.height + pad * 2) * scale)
+    }
+
+    func setScale(_ s: CGFloat) {
+        scale = s
+        setFrameSize(viewSize(at: s))
+        needsDisplay = true
+    }
+
+    /// Union of the screenshot and the combined images.
+    private func measure() -> CGRect {
+        shapes.filter { $0.tool == .image }.reduce(CGRect(origin: .zero, size: image.size)) { $0.union($1.rect) }
+    }
+
+    /// The crop rectangle, if one was drawn (only the latest counts).
+    private var crop: CGRect? {
+        guard let c = shapes.last(where: { $0.tool == .crop })?.rect else { return nil }
+        let r = c.intersection(measure()).integral
+        return r.width >= 4 && r.height >= 4 ? r : nil
+    }
+
+    private func refit() {
+        let u = measure()
+        guard u != content else { needsDisplay = true; return }
+        content = u
+        onContentChange()
+        needsDisplay = true
+    }
+
+    // MARK: Combining images
+
+    /// Places another picture on the canvas. Without a point it goes to the right of everything, top-aligned.
+    func addPicture(_ picture: NSImage, at point: CGPoint? = nil) {
+        guard picture.size.width > 0, picture.size.height > 0 else { return }
+        let size = picture.size
+        let origin: CGPoint
+        if let point {
+            origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+        } else {
+            let gap = max(16, (min(content.width, content.height) * 0.03).rounded())
+            origin = CGPoint(x: content.maxX + gap, y: content.maxY - size.height)
+        }
+        add(Shape(tool: .image, points: [origin, CGPoint(x: origin.x + size.width, y: origin.y + size.height)],
+                  color: .clear, width: 0, picture: picture))
+        selected = shapes.count - 1
+        state.tool = .select
+        refit()
+    }
+
+    private static func pictures(from pb: NSPasteboard) -> [NSImage] {
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            return urls.compactMap { NSImage(contentsOf: $0) }
+        }
+        return NSImage(pasteboard: pb).map { [$0] } ?? []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        CanvasView.pictures(from: sender.draggingPasteboard).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let pics = CanvasView.pictures(from: sender.draggingPasteboard)
+        guard !pics.isEmpty else { return false }
+        var p = docPoint(convert(sender.draggingLocation, from: nil))
+        for pic in pics {
+            addPicture(pic, at: p)
+            p.x += 24; p.y -= 24
+        }
+        window?.makeFirstResponder(self)
+        return true
+    }
 
     static func padding(for size: NSSize) -> CGFloat { max(28, (max(size.width, size.height) * 0.06).rounded()) }
 
@@ -345,7 +482,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         redoStack.append(shapes)
         shapes = previous
         selected = nil
-        needsDisplay = true
+        refit()
     }
 
     func redo() {
@@ -353,7 +490,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         undoStack.append(shapes)
         shapes = next
         selected = nil
-        needsDisplay = true
+        refit()
     }
 
     private func deleteSelected() {
@@ -361,14 +498,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         checkpoint()
         shapes.remove(at: i)
         selected = nil
-        needsDisplay = true
+        refit()
     }
 
     // MARK: Mouse
 
-    private func point(_ e: NSEvent) -> CGPoint {
-        let p = convert(e.locationInWindow, from: nil)
-        return CGPoint(x: p.x / scale - pad, y: p.y / scale - pad)
+    private func point(_ e: NSEvent) -> CGPoint { docPoint(convert(e.locationInWindow, from: nil)) }
+
+    /// View point → image point.
+    private func docPoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x / scale - pad + content.minX, y: p.y / scale - pad + content.minY)
+    }
+
+    /// Corner handle for resizing a combined image (its bottom-right corner).
+    private func handleRect(_ s: Shape) -> CGRect {
+        let h = 7 / scale
+        return CGRect(x: s.rect.maxX - h, y: s.rect.minY - h, width: h * 2, height: h * 2)
     }
 
     override func mouseDown(with e: NSEvent) {
@@ -377,7 +522,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let p = point(e)
         switch state.tool {
         case .select:
-            selected = shapes.indices.reversed().first { shapes[$0].hit(p) }
+            if let i = selected, shapes.indices.contains(i), shapes[i].tool == .image,
+               handleRect(shapes[i]).insetBy(dx: -4 / scale, dy: -4 / scale).contains(p) {
+                resizing = true
+                dragFrom = p
+                dragOriginal = shapes[i]
+                dragMoved = false
+                return
+            }
+            selected = shapes.indices.reversed().first { shapes[$0].tool != .crop && shapes[$0].hit(p) }
             dragFrom = selected == nil ? nil : p
             dragOriginal = selected.map { shapes[$0] }
             dragMoved = false
@@ -401,7 +554,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 checkpoint() // one undo step per drag
                 dragMoved = true
             }
-            shapes[i] = original.moved(by: CGSize(width: p.x - from.x, height: p.y - from.y))
+            if resizing {
+                // Proportional resize anchored at the top-left corner.
+                let r = original.rect
+                let w = max(40, r.width + (p.x - from.x))
+                let h = w * r.height / max(1, r.width)
+                shapes[i].points = [CGPoint(x: r.minX, y: r.maxY - h), CGPoint(x: r.minX + w, y: r.maxY)]
+            } else {
+                shapes[i] = original.moved(by: CGSize(width: p.x - from.x, height: p.y - from.y))
+            }
             needsDisplay = true
             return
         }
@@ -423,13 +584,24 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with e: NSEvent) {
+        let movedImage = dragMoved && dragOriginal?.tool == .image
         dragFrom = nil
         dragOriginal = nil
         dragMoved = false
+        resizing = false
+        if movedImage { refit() }
         guard let c = current else { return }
         current = nil
         let a = c.points.first!, b = c.points.last!
-        if c.tool == .pen ? c.points.count > 2 : hypot(a.x - b.x, a.y - b.y) > 3 { add(c) }
+        if c.tool == .pen ? c.points.count > 2 : hypot(a.x - b.x, a.y - b.y) > 3 {
+            if c.tool == .crop {
+                checkpoint()
+                shapes.removeAll { $0.tool == .crop }
+                shapes.append(c)
+            } else {
+                add(c)
+            }
+        }
         needsDisplay = true
     }
 
@@ -445,7 +617,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         field.textColor = state.color
         field.delegate = self
         let h = size * scale * 1.3
-        let vx = (p.x + pad) * scale, vy = (p.y + pad) * scale
+        let vx = (p.x - content.minX + pad) * scale, vy = (p.y - content.minY + pad) * scale
         field.frame = NSRect(x: vx, y: vy - h / 2, width: max(60, bounds.width - vx - 4), height: h)
         addSubview(field)
         window?.makeFirstResponder(field)
@@ -480,7 +652,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case 1 where cmd: state.save()
         case 51, 117: deleteSelected()
         case 53:
-            if selected != nil { selected = nil; needsDisplay = true } else { window?.close() }
+            if selected != nil { selected = nil; needsDisplay = true }
+            else if state.tool == .crop, shapes.contains(where: { $0.tool == .crop }) {
+                checkpoint()
+                shapes.removeAll { $0.tool == .crop }
+                needsDisplay = true
+            } else { window?.close() }
         case 36, 76: state.done()
         case 123, 124, 125, 126: // arrows nudge the selection
             guard let i = selected, shapes.indices.contains(i), let unit = nudges[e.keyCode] else { return }
@@ -490,7 +667,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             needsDisplay = true
         default:
             if !cmd, let ch = e.charactersIgnoringModifiers?.lowercased(),
-               let tool = Tool.allCases.first(where: { $0.key == ch }) {
+               let tool = Tool.drawing.first(where: { $0.key == ch }) {
                 state.tool = tool
             } else {
                 super.keyDown(with: e)
@@ -508,10 +685,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func addSamples() {
         let w = image.size.width, h = image.size.height
         var n = 0
-        for (i, tool) in Tool.allCases.dropFirst().enumerated() {
+        for (i, tool) in Tool.drawing.dropFirst().filter({ $0 != .crop }).enumerated() {
             let c = AnnotState.palette[i % 6]
-            let x = w * 0.08 + CGFloat(i % 3) * w * 0.3, y = h * 0.15 + CGFloat(i / 3) * h * 0.28
-            var s = Shape(tool: tool, points: [CGPoint(x: x, y: y), CGPoint(x: x + w * 0.2, y: y + h * 0.18)], color: c, width: 4)
+            let x = w * 0.05 + CGFloat(i % 4) * w * 0.24, y = h * 0.08 + CGFloat(i / 4) * h * 0.3
+            var s = Shape(tool: tool, points: [CGPoint(x: x, y: y), CGPoint(x: x + w * 0.18, y: y + h * 0.2)], color: c, width: 4)
             if tool == .pen { s.points = (0...20).map { CGPoint(x: x + CGFloat($0) * w * 0.01, y: y + sin(CGFloat($0) / 2) * h * 0.06 + h * 0.08) } }
             if tool == .text { s.text = "Sample text"; s.points = [s.points[0]] }
             if tool == .counter { n += 1; s.number = n; s.points = [s.points[0]] }
@@ -536,22 +713,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
         ctx.scaleBy(x: scale, y: scale)
-        render(pad: pad)
+        render(pad: pad, area: content)
         ctx.restoreGState()
     }
 
     /// Draws background + image + annotations in image-point coordinates into the current graphics context.
-    private func render(pad: CGFloat) {
+    private func render(pad: CGFloat, area: CGRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let full = CGRect(origin: .zero, size: image.size)
         let hasBG = state.background > 0 && pad > 0
         ctx.saveGState()
         if hasBG {
             let bg = AnnotState.backgrounds[state.background - 1]
-            let outer = CGRect(x: 0, y: 0, width: full.width + pad * 2, height: full.height + pad * 2)
+            let outer = CGRect(x: 0, y: 0, width: area.width + pad * 2, height: area.height + pad * 2)
             NSGradient(starting: bg.from, ending: bg.to)?.draw(in: outer, angle: -45)
         }
-        ctx.translateBy(x: pad, y: pad)
+        ctx.translateBy(x: pad - area.minX, y: pad - area.minY)
         if hasBG {
             let radius = min(14, pad * 0.3)
             let rounded = NSBezierPath(roundedRect: full, xRadius: radius, yRadius: radius)
@@ -568,7 +745,36 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         } else {
             image.draw(in: full)
         }
-        for s in shapes + (current.map { [$0] } ?? []) { draw(s, full: full) }
+        let all = shapes + (current.map { [$0] } ?? [])
+        // Pictures, then redactions (they belong to the picture), then the spotlight dimming, then annotations.
+        let base: Set<Tool> = [.image, .pixelate, .blur]
+        for s in all where s.tool == .image { draw(s, full: full, framed: hasBG, pad: pad) }
+        for s in all where s.tool == .pixelate || s.tool == .blur { draw(s, full: full, framed: hasBG, pad: pad) }
+        let spots = all.filter { $0.tool == .spotlight }
+        if !spots.isEmpty {
+            let dim = NSBezierPath(rect: area.insetBy(dx: -pad, dy: -pad))
+            for s in spots { dim.append(NSBezierPath(roundedRect: s.rect, xRadius: 8, yRadius: 8)) }
+            dim.windingRule = .evenOdd
+            NSColor.black.withAlphaComponent(0.55).setFill()
+            dim.fill()
+        }
+        for s in all where !base.contains(s.tool) && s.tool != .spotlight && s.tool != .crop { draw(s, full: full, framed: hasBG, pad: pad) }
+        if !exporting, let c = all.last(where: { $0.tool == .crop }) {
+            // Everything outside the crop is shaded; the export leaves it out.
+            let shade = NSBezierPath(rect: area.insetBy(dx: -pad, dy: -pad))
+            shade.append(NSBezierPath(rect: c.rect))
+            shade.windingRule = .evenOdd
+            NSColor.black.withAlphaComponent(0.6).setFill()
+            shade.fill()
+            let edge = NSBezierPath(rect: c.rect)
+            edge.lineWidth = 1.5 / scale
+            NSColor.white.setStroke()
+            edge.stroke()
+            let label = "\(Int(c.rect.width * CGFloat(cg.width) / image.size.width)) × \(Int(c.rect.height * CGFloat(cg.width) / image.size.width))"
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12 / scale, weight: .semibold),
+                                                        .foregroundColor: NSColor.white]
+            (label as NSString).draw(at: CGPoint(x: c.rect.minX + 6 / scale, y: c.rect.maxY + 4 / scale), withAttributes: attrs)
+        }
         if !exporting, let i = selected, shapes.indices.contains(i) {
             let dash = [5 / scale, 4 / scale]
             let box = NSBezierPath(roundedRect: shapes[i].bounds.insetBy(dx: -7, dy: -7), xRadius: 4, yRadius: 4)
@@ -578,17 +784,45 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             box.setLineDash(dash, count: 2, phase: 0)
             NSColor.controlAccentColor.setStroke()
             box.stroke()
+            if shapes[i].tool == .image {
+                let knob = NSBezierPath(ovalIn: handleRect(shapes[i]))
+                NSColor.white.setFill()
+                knob.fill()
+                knob.lineWidth = 1.5 / scale
+                NSColor.controlAccentColor.setStroke()
+                knob.stroke()
+            }
         }
         ctx.restoreGState()
     }
 
-    private func draw(_ s: Shape, full: CGRect) {
+    private func draw(_ s: Shape, full: CGRect, framed: Bool, pad: CGFloat) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let a = s.points.first, let b = s.points.last else { return }
         s.color.setStroke()
         s.color.setFill()
         switch s.tool {
         case .select:
             break
+        case .image:
+            guard let pic = s.picture else { return }
+            let r = s.rect
+            if framed {
+                // Same treatment as the screenshot itself: rounded corners and a soft shadow.
+                let radius = min(14, pad * 0.3)
+                let rounded = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: -pad * 0.12), blur: pad * 0.45,
+                              color: NSColor.black.withAlphaComponent(0.4).cgColor)
+                NSColor.black.setFill()
+                rounded.fill()
+                ctx.restoreGState()
+                ctx.saveGState()
+                rounded.addClip()
+                pic.draw(in: r)
+                ctx.restoreGState()
+            } else {
+                pic.draw(in: r)
+            }
         case .rect:
             let p = NSBezierPath(roundedRect: s.rect, xRadius: 3, yRadius: 3)
             p.lineWidth = s.width
@@ -626,11 +860,26 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case .highlight:
             s.color.withAlphaComponent(0.35).setFill()
             NSBezierPath(rect: s.rect).fill()
+        case .fill:
+            NSBezierPath(roundedRect: s.rect, xRadius: 3, yRadius: 3).fill()
+        case .spotlight, .crop:
+            break // drawn as part of render()
+        case .blur:
+            ctx.saveGState()
+            NSBezierPath(roundedRect: s.rect, xRadius: 6, yRadius: 6).addClip()
+            if let out = blurred { ctx.draw(out, in: full) }
+            for other in shapes where other.tool == .image && other.rect.intersects(s.rect) {
+                if let pic = other.picture, let out = blurred(pic) { ctx.draw(out, in: other.rect) }
+            }
+            ctx.restoreGState()
         case .pixelate:
-            guard let pix = pixellated else { return }
             ctx.saveGState()
             ctx.clip(to: s.rect)
-            ctx.draw(pix, in: full)
+            if let pix = pixellated { ctx.draw(pix, in: full) }
+            // Combined images under the area are pixelated too.
+            for other in shapes where other.tool == .image && other.rect.intersects(s.rect) {
+                if let pic = other.picture, let pix = pixellated(pic) { ctx.draw(pix, in: other.rect) }
+            }
             ctx.restoreGState()
         case .text:
             (s.text as NSString).draw(at: a, withAttributes: s.textAttributes)
@@ -653,7 +902,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         commitText()
         let p = state.background > 0 ? pad : 0
         let px = CGFloat(cg.width) / image.size.width
-        let size = NSSize(width: image.size.width + p * 2, height: image.size.height + p * 2)
+        let area = crop ?? measure()
+        let size = NSSize(width: area.width + p * 2, height: area.height + p * 2)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * px).rounded()),
                                          pixelsHigh: Int((size.height * px).rounded()),
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -663,7 +913,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         defer { exporting = false }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        render(pad: p)
+        render(pad: p, area: area)
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])
     }
@@ -676,36 +926,53 @@ final class Annotator: NSObject, NSWindowDelegate {
 
     private let window: NSWindow
     private let canvas: CanvasView
+    private let bar: NSView
+    private static let barH: CGFloat = 52
     private let state = AnnotState()
     /// Called when the window closes, with the finished image if the user pressed Done or Save.
     private var onClose: ((Data?) -> Void)?
     private var result: Data?
 
     @discardableResult
-    static func open(url: URL, onClose: ((Data?) -> Void)? = nil) -> Annotator? {
+    static func open(url: URL, combining others: [URL] = [], onClose: ((Data?) -> Void)? = nil) -> Annotator? {
         guard let image = NSImage(contentsOf: url),
               let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let a = Annotator(image: image, cg: cg)
         a.onClose = onClose
         open.insert(a)
+        for other in others { if let pic = NSImage(contentsOf: other) { a.canvas.addPicture(pic) } }
         return a
     }
 
-    private init(image: NSImage, cg: CGImage) {
-        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let barH: CGFloat = 52
-        let pad = CanvasView.padding(for: image.size)
-        let scale = min(1, visible.width * 0.9 / (image.size.width + pad * 2),
-                        (visible.height * 0.9 - barH - 28) / (image.size.height + pad * 2))
-        canvas = CanvasView(image: image, cg: cg, scale: scale, state: state)
+    /// Fits the canvas (which grows as images are combined) into the screen and resizes the window around it.
+    private func layout(center: Bool) {
+        let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let natural = canvas.viewSize(at: 1)
+        let scale = min(1, visible.width * 0.9 / natural.width, (visible.height * 0.9 - Annotator.barH - 28) / natural.height)
+        canvas.setScale(scale)
+        let w = max(canvas.frame.width, 1320)
+        let size = NSSize(width: w, height: canvas.frame.height + Annotator.barH)
+        canvas.setFrameOrigin(NSPoint(x: (w - canvas.frame.width) / 2, y: 0))
+        bar.frame = NSRect(x: 0, y: canvas.frame.height, width: w, height: Annotator.barH)
+        if center {
+            window.setContentSize(size)
+            window.center()
+        } else {
+            // Keep the title bar where it was.
+            let frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+            var origin = NSPoint(x: window.frame.midX - frame.width / 2, y: window.frame.maxY - frame.height)
+            origin.x = max(visible.minX, min(origin.x, visible.maxX - frame.width))
+            origin.y = max(visible.minY, origin.y)
+            window.setFrame(NSRect(origin: origin, size: frame.size), display: true)
+        }
+    }
 
-        let w = max(canvas.frame.width, 1140)
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: w, height: canvas.frame.height + barH))
+    private init(image: NSImage, cg: CGImage) {
+        canvas = CanvasView(image: image, cg: cg, scale: 1, state: state)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 1320, height: 600))
         content.wantsLayer = true
         content.layer?.backgroundColor = NSColor(white: 0.11, alpha: 1).cgColor
-        canvas.setFrameOrigin(NSPoint(x: (w - canvas.frame.width) / 2, y: 0))
-        let bar = NSHostingView(rootView: ToolbarView(state: state))
-        bar.frame = NSRect(x: 0, y: canvas.frame.height, width: w, height: barH)
+        bar = NSHostingView(rootView: ToolbarView(state: state))
         content.addSubview(canvas)
         content.addSubview(bar)
 
@@ -716,7 +983,16 @@ final class Annotator: NSObject, NSWindowDelegate {
         window.contentView = content
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.center()
+        layout(center: true)
+        canvas.onContentChange = { [weak self] in self?.layout(center: false) }
+        state.addImage = { [weak self] in
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.image]
+            panel.allowsMultipleSelection = true
+            panel.message = "Choose images to combine with this one"
+            guard let self, panel.runModal() == .OK else { return }
+            panel.urls.compactMap { NSImage(contentsOf: $0) }.forEach { self.canvas.addPicture($0) }
+        }
 
         state.undo = { [weak self] in self?.canvas.undo() }
         state.redo = { [weak self] in self?.canvas.redo() }
@@ -748,6 +1024,7 @@ final class Annotator: NSObject, NSWindowDelegate {
     func demoTool(_ tool: Tool) { state.tool = tool }
     func demoColor(_ color: NSColor) { state.color = color }
     func demoBackground(_ index: Int) { state.background = index }
+    func addPicture(_ image: NSImage) { canvas.addPicture(image) }
     func snapshot() -> Data? { window.contentView?.snapshotPNG() }
     func export() -> Data? { canvas.exportPNG() }
 

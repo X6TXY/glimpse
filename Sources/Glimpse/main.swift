@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var webcam: WebcamBubble?
     private var clicksItem: NSMenuItem!
     private var webcamItem: NSMenuItem!
+    private var keystrokes: KeystrokeOverlay?
+    private var unlockItem: NSMenuItem!
+    private var recordingMenu = NSMenu()
     private var busy = false
     private var recent: [URL] = []
     private var shortcutItems: [String: NSMenuItem] = [:]
@@ -36,6 +39,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "highlightClicks") }
     }
 
+    /// Recording options stored as plain bools: key → (title, default).
+    private static let recordingOptions: [(key: String, title: String, initial: Bool)] = [
+        ("highlightClicks", "Highlight Clicks", true),
+        ("showWebcam", "Show Webcam", false),
+        ("showKeystrokes", "Show Keyboard Shortcuts", false),
+        ("allKeystrokes", "Show Every Key (incl. typing)", false),
+        ("recordMic", "Record Microphone", false),
+        ("recordSystemAudio", "Record Computer Audio", false),
+        ("showCursor", "Show Cursor", true),
+    ]
+
+    private func option(_ key: String) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool
+            ?? AppDelegate.recordingOptions.first { $0.key == key }?.initial ?? false
+    }
+
     private var showWebcam: Bool {
         get { UserDefaults.standard.bool(forKey: "showWebcam") }
         set { UserDefaults.standard.set(newValue, forKey: "showWebcam") }
@@ -50,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let args = CommandLine.arguments
+        if args.contains("--capture-test") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.capture(.area) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { AreaSelector.debugFinish(CGRect(x: 200, y: 200, width: 600, height: 400)) }
+        }
         if let i = args.firstIndex(of: "--selftest"), args.count > i + 1 {
             registerShortcuts()
             selfTest(outDir: URL(fileURLWithPath: args[i + 1]))
@@ -97,13 +120,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Open…", "square.and.pencil", #selector(openImage))
         add("Annotate Clipboard Image", "doc.on.clipboard", #selector(annotateClipboard))
         add("Pin Clipboard Image", "pin", #selector(pinClipboard))
+        unlockItem = add("Unlock Pinned Screenshots", "lock.open", #selector(unlockPins))
         menu.addItem(.separator())
         let recentItem = add("Capture History", "clock.arrow.circlepath", nil)
         recentItem.submenu = recentMenu
         menu.addItem(.separator())
         copyItem = add("Copy to Clipboard After Capture", nil, #selector(toggleAutoCopy))
-        clicksItem = add("Highlight Clicks in Recordings", nil, #selector(toggleClicks))
-        webcamItem = add("Show Webcam in Recordings", nil, #selector(toggleWebcam))
+        let rec = add("Recording Options", "record.circle", nil)
+        rec.submenu = recordingMenu
+        for o in AppDelegate.recordingOptions {
+            let item = recordingMenu.addItem(withTitle: o.title, action: #selector(toggleRecordingOption(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = o.key
+            if o.key == "highlightClicks" { clicksItem = item }
+            if o.key == "showWebcam" { webcamItem = item }
+        }
         loginItem = add("Launch at Login", nil, #selector(toggleLogin))
         let settings = add("Settings…", nil, #selector(openSettings))
         settings.keyEquivalent = ","
@@ -145,8 +176,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         for (id, item) in shortcutItems { Shortcuts.shared.shortcut(id)?.apply(to: item) }
         copyItem.state = autoCopy ? .on : .off
-        clicksItem.state = highlightClicks ? .on : .off
-        webcamItem.state = showWebcam ? .on : .off
+        unlockItem.isHidden = PinWindow.locked.isEmpty
+        for item in recordingMenu.items {
+            if let key = item.representedObject as? String { item.state = option(key) ? .on : .off }
+        }
         loginItem.state = LaunchAtLogin.isEnabled ? .on : .off
         previousItem.isHidden = lastArea == nil
         desktopItem.title = DesktopIcons.hidden ? "Show Desktop Icons" : "Hide Desktop Icons"
@@ -180,8 +213,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func captureFullscreen() { capture(.fullscreen) }
     @objc private func captureText() { capture(.text) }
     @objc private func toggleAutoCopy() { autoCopy.toggle() }
-    @objc private func toggleClicks() { highlightClicks.toggle() }
-    @objc private func toggleWebcam() { showWebcam.toggle() }
+    @objc private func unlockPins() { PinWindow.unlockAll() }
+
+    @objc private func toggleRecordingOption(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        let on = !option(key)
+        UserDefaults.standard.set(on, forKey: key)
+        if on, key == "showKeystrokes" || key == "allKeystrokes", !AXIsProcessTrusted() {
+            // Seeing keys typed in other apps needs Accessibility.
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        if on, key == "allKeystrokes" { UserDefaults.standard.set(true, forKey: "showKeystrokes") }
+    }
     @objc private func toggleLogin() { LaunchAtLogin.toggle() }
     @objc private func toggleDesktopIcons() { DesktopIcons.toggle() }
     @objc private func openSettings() { SettingsWindow.show(title: "Glimpse Settings") }
@@ -284,16 +328,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func capture(_ mode: CaptureMode) {
+        glimpseLog("capture \(mode) requested, busy \(busy), selector active \(AreaSelector.isActive)")
         guard !busy, !AreaSelector.isActive, hasScreenAccess() else { return }
         busy = true
         overlays.setHidden(true)
         switch mode {
         case .area, .text:
-            AreaSelector.pick { [weak self] rect, _ in
+            AreaSelector.pick(freeze: true) { [weak self] rect, screen, still in
                 guard let self else { return }
                 guard let rect else { self.finishCapture(nil, mode: mode); return }
                 if mode == .area { self.lastArea = rect }
-                self.shoot(["-R", self.cliRect(rect)], mode: mode)
+                if let still, let url = self.write(still, scale: screen?.backingScaleFactor ?? 2) {
+                    self.finishCapture(url, mode: mode)
+                } else {
+                    self.shoot(["-R", self.cliRect(rect)], mode: mode)
+                }
             }
         case .window:
             shoot(["-i", "-W"], mode: mode)
@@ -304,6 +353,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.shoot(screen.map { ["-R", self.cliRect($0.frame)] } ?? ["-m"], mode: mode)
             }
         }
+    }
+
+    /// Saves a still taken before the selector appeared, tagged with the screen's density like screencapture does.
+    private func write(_ image: CGImage, scale: CGFloat) -> URL? {
+        let url = tmp.appendingPathComponent(UUID().uuidString + ".png")
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return nil }
+        let dpi = 72 * scale
+        CGImageDestinationAddImage(dest, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? url : nil
     }
 
     private func shoot(_ args: [String], mode: CaptureMode) {
@@ -324,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// `url == nil` means the capture was cancelled.
     private func finishCapture(_ url: URL?, mode: CaptureMode) {
+        glimpseLog("capture finished: \(url?.lastPathComponent ?? "nothing")")
         busy = false
         overlays.setHidden(false)
         guard let url else { return }
@@ -345,9 +404,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             request.recognitionLanguages = ["ru-RU", "en-US"]
-            try? VNImageRequestHandler(cgImage: cg).perform([request])
+            // QR codes and barcodes in the area are read too; their contents win over the text around them.
+            var codes: [String] = []
+            let barcodes = VNDetectBarcodesRequest { req, _ in
+                codes = (req.results as? [VNBarcodeObservation])?.compactMap(\.payloadStringValue) ?? []
+            }
+            try? VNImageRequestHandler(cgImage: cg).perform([request, barcodes])
             DispatchQueue.main.async {
                 try? FileManager.default.removeItem(at: url)
+                if !codes.isEmpty {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(codes.joined(separator: "\n"), forType: .string)
+                    Toast.show(codes.count == 1 ? "QR code copied: \(codes[0].prefix(40))" : "\(codes.count) codes copied")
+                    return
+                }
                 guard !lines.isEmpty else { Toast.show("No text found"); return }
                 let pb = NSPasteboard.general
                 pb.clearContents()
@@ -370,7 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if recorder.isRecording { stopRecording(); return }
         guard !busy, !AreaSelector.isActive, hasScreenAccess() else { return }
         busy = true
-        AreaSelector.pick { [weak self] rect, screen in
+        AreaSelector.pick { [weak self] rect, screen, _ in
             guard let self else { return }
             guard let rect, let screen else { self.busy = false; return }
             let url = self.tmp.appendingPathComponent(UUID().uuidString + ".mp4")
@@ -381,10 +452,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.webcam = await WebcamBubble.make(in: rect)
                     if self.webcam == nil { Toast.show("Camera unavailable — recording without it") }
                 }
-                let include = [self.clickHighlighter?.windowNumber, self.webcam?.windowNumber].compactMap { $0 }
+                if self.option("showKeystrokes") {
+                    self.keystrokes = KeystrokeOverlay(in: rect, allKeys: self.option("allKeystrokes"))
+                }
+                let include = [self.clickHighlighter?.windowNumber, self.webcam?.windowNumber,
+                               self.keystrokes?.windowNumber].compactMap { $0 }
                 do {
                     try await Task.sleep(nanoseconds: 150_000_000) // let the extra windows reach the window server
-                    try await self.recorder.start(rect: rect, screen: screen, to: url, include: include)
+                    try await self.recorder.start(rect: rect, screen: screen, to: url, include: include,
+                                                  microphone: self.option("recordMic"),
+                                                  systemAudio: self.option("recordSystemAudio"),
+                                                  cursor: self.option("showCursor"))
                     self.beginRecordingUI()
                 } catch {
                     self.stopExtras()
@@ -415,6 +493,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clickHighlighter = nil
         webcam?.stop()
         webcam = nil
+        keystrokes?.stop()
+        keystrokes = nil
     }
 
     private func endRecordingUI() {
@@ -560,6 +640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         SettingsWindow.show(title: "Glimpse Settings")
         try? MenuIcon.preview(MenuIcon.glimpse)?.write(to: outDir.appendingPathComponent("menu-glimpse.png"))
         let annotator = Annotator.open(url: url)
+        let combined = Annotator.open(url: url, combining: [url])
         let listModel = OverlayModel()
         listModel.items = (0..<7).map { i in OverlayItem(url: url, image: sample, duration: i == 0 ? 83 : nil) }
         let overlay = NSHostingView(rootView: OverlayListView(model: listModel) { _, _ in })
@@ -569,6 +650,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         host.contentView = overlay
         let selector = SelectorView(frame: NSRect(x: 0, y: 0, width: 800, height: 450))
         selector.debugSelect(CGRect(x: 180, y: 120, width: 420, height: 230))
+        selector.frozen = sample.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        selector.debugPointer(CGPoint(x: 600, y: 120))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             let (window, export) = annotator?.selfTest() ?? (nil, nil)
@@ -579,6 +662,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? overlay.snapshotPNG()?.write(to: outDir.appendingPathComponent("glimpse-overlay.png"))
                 try? selector.snapshotPNG()?.write(to: outDir.appendingPathComponent("glimpse-selector.png"))
                 try? SettingsWindow.snapshot()?.write(to: outDir.appendingPathComponent("glimpse-settings.png"))
+                try? combined?.snapshot()?.write(to: outDir.appendingPathComponent("glimpse-combine.png"))
+                try? combined?.export()?.write(to: outDir.appendingPathComponent("glimpse-combine-export.png"))
                 exit(0)
             }
         }

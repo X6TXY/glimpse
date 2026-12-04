@@ -137,3 +137,86 @@ final class WebcamBubble {
         panel.orderOut(nil)
     }
 }
+
+/// Shows pressed shortcuts (or every key) in a pill at the bottom of the recorded area, as part of the video.
+/// Reading keys from other apps needs the Accessibility permission; without it nothing is shown.
+final class KeystrokeOverlay {
+    private let panel: NSPanel
+    private let label = NSTextField(labelWithString: "")
+    private var monitors: [Any] = []
+    private var hideWork: DispatchWorkItem?
+    private let allKeys: Bool
+
+    var windowNumber: Int { panel.windowNumber }
+
+    init(in rect: CGRect, allKeys: Bool) {
+        self.allKeys = allKeys
+        panel = NSPanel(contentRect: NSRect(x: rect.midX - 150, y: rect.minY + 24, width: 300, height: 52),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .screenSaver
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.isReleasedWhenClosed = false
+        let box = NSView(frame: panel.contentLayoutRect)
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        box.layer?.cornerRadius = 14
+        box.layer?.cornerCurve = .continuous
+        label.font = .systemFont(ofSize: 24, weight: .semibold)
+        label.textColor = .white
+        label.alignment = .center
+        box.addSubview(label)
+        panel.contentView = box
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        let handler: (NSEvent) -> Void = { [weak self] e in self?.show(e) }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { handler($0); return $0 }) { monitors.append(m) }
+    }
+
+    private static let names: [UInt16: String] = [
+        36: "↩", 48: "⇥", 49: "Space", 51: "⌫", 53: "esc", 117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑",
+        115: "↖", 119: "↘", 116: "⇞", 121: "⇟", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+    ]
+
+    private func show(_ e: NSEvent) {
+        let f = e.modifierFlags
+        var mods = ""
+        if f.contains(.control) { mods += "⌃" }
+        if f.contains(.option) { mods += "⌥" }
+        if f.contains(.shift) { mods += "⇧" }
+        if f.contains(.command) { mods += "⌘" }
+        // Without ⌘/⌃/⌥ a key is ordinary typing; shown only in "all keys" mode (passwords stay off the video otherwise).
+        let isShortcut = f.contains(.command) || f.contains(.control) || f.contains(.option)
+        guard allKeys || isShortcut || KeystrokeOverlay.names[e.keyCode] != nil else { return }
+        let key = KeystrokeOverlay.names[e.keyCode] ?? (e.charactersIgnoringModifiers ?? "").uppercased()
+        guard !key.isEmpty else { return }
+        label.stringValue = mods + " " + key
+        label.sizeToFit()
+        let w = max(64, label.frame.width + 36)
+        var frame = panel.frame
+        frame.origin.x = frame.midX - w / 2
+        frame.size.width = w
+        panel.setFrame(frame, display: false)
+        panel.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+        label.frame = NSRect(x: 18, y: (52 - label.frame.height) / 2, width: w - 36, height: label.frame.height)
+        panel.alphaValue = 1
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Motion.run(0.18, Motion.easeOutQuad) { self?.panel.animator().alphaValue = 0 }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    func stop() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        hideWork?.cancel()
+        panel.orderOut(nil)
+    }
+}

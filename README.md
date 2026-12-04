@@ -96,8 +96,12 @@ Everything is in the menu-bar menu; the global shortcuts can be changed in **Set
 
 ![Shortcut settings](docs/settings.png)
 
-**Selecting an area.** The screen dims; drag to select and the size is shown next to the selection. A plain click
-takes the whole screen, Esc or right-click cancels.
+**Selecting an area.** The screen is frozen the moment you press the shortcut, so menus, popovers and photo viewers
+that close on the next click still end up in the shot. Drag to select; the size is shown next to the selection and a
+loupe next to the pointer shows the pixels under it with their coordinates. A plain click takes the whole screen, Esc
+or right-click cancels.
+
+**Capture Text** also reads QR codes and barcodes: if the area holds one, its contents are copied instead of the text.
 
 ![Area selection](docs/selector.png)
 
@@ -115,7 +119,9 @@ Screenshots and recordings stack up in the bottom-left corner and stay until you
 | Pin | Float the screenshot above all windows |
 | ✕ | Remove from the list |
 
-Drag a card into any app to drop the file there. Double-click opens the editor. Right-click for *Close All* and, on
+Drag a card into any app to drop the file there. Double-click opens the editor. **Drop one screenshot onto another**
+to combine them: the editor opens with the dropped one placed next to it (right-click → *Combine with All Screenshots*
+takes every screenshot in the list). Right-click for *Close All* and, on
 recordings, *Save as GIF*. Screenshots are also copied to the clipboard automatically (can be turned off in the menu).
 
 ## Annotation editor
@@ -130,12 +136,21 @@ recordings, *Save as GIF*. Screenshots are also copied to the clipboard automati
 | H | Highlighter |
 | T | Text |
 | C | Numbered counter |
-| B | Pixelate |
+| F | Filled rectangle (redact) |
+| S | Spotlight: dims everything outside the rectangles |
+| B / U | Pixelate / blur |
+| K | Crop (Esc in the crop tool removes the crop) |
 
 Pick a colour and thickness in the toolbar; with a shape selected they restyle that shape. The **Background** menu
 wraps the screenshot in a gradient with padding, rounded corners and a shadow:
 
 ![Export with background](docs/export.png)
+
+**Combining images.** Drop any image onto the canvas (from Finder, the capture list or another app), or use the
+*add image* button in the toolbar. It is placed where you drop it; the canvas grows to fit. Select it with V to move it,
+drag its corner knob to resize it. Pixelate and blur work across the combined images, and the background frames each one.
+
+![Two screenshots combined](docs/combine.png)
 
 ⌘Z / ⇧⌘Z undo and redo · ⌘C copy · ⌘S save to Desktop · ↩ copy and close · Esc close.
 
@@ -144,13 +159,22 @@ wraps the screenshot in a gradient with padding, rounded corners and a shadow:
 Press ⌥⇧5 and pick an area. The menu-bar icon becomes a red stop button with a timer — click it (or press ⌥⇧5 again)
 to stop. The recording appears in the capture list.
 
-- **Highlight Clicks in Recordings** (on by default): a ripple at every click.
-- **Show Webcam in Recordings**: a round camera bubble in the corner of the recorded area; drag it wherever you like.
+Options live in **Recording Options** in the menu:
+
+- **Highlight Clicks** (on by default): a ripple at every click.
+- **Show Webcam**: a round camera bubble in the corner of the recorded area; drag it wherever you like.
+- **Show Keyboard Shortcuts**: shortcuts you press (⌘, ⌥, ⌃ combinations, arrows, Return…) appear in a pill at the
+  bottom of the video. **Show Every Key** also shows ordinary typing — leave it off if you type passwords on camera.
+  Both need the Accessibility permission.
+- **Record Microphone** / **Record Computer Audio**: sound in the video (macOS asks for microphone access once).
+- **Show Cursor** (on by default).
 - **Recording editor** (double-click the card): trim the start and end, then *Save MP4*, *Save GIF* or *Copy*.
 
 ## Other things
 
-- **Pinned screenshots:** drag to move, scroll to resize, ⌥-scroll to change opacity, double-click to close.
+- **Pinned screenshots:** drag to move, arrow keys nudge (⇧ by 10), scroll to resize, ⌥-scroll or right-click →
+  *Opacity* to fade it, right-click → *Lock* to let clicks pass through to the app underneath (*Unlock Pinned
+  Screenshots* in the menu brings them back), double-click or Esc to close.
 - **Hide Desktop Icons:** covers the icons with a copy of the wallpaper; nothing is changed in Finder.
 - **Capture History:** the last 10 screenshots, to bring one back into the list.
 - **Open With → Glimpse** on any image opens it in the annotation editor.
@@ -158,7 +182,8 @@ to stop. The recording appears in the capture list.
 ## Limitations
 
 - Recording, the webcam bubble, click highlights and the recording editor have had little real-world testing.
-- No scrolling capture, no cloud upload, no drawing on top of videos, no audio in recordings.
+- Audio, keystrokes and the combine/crop/blur tools are new and have only been checked in offscreen renders.
+- No scrolling capture, no cloud upload, no drawing on top of videos.
 - Still captures go through the system `screencapture` tool.
 - English-only interface.
 

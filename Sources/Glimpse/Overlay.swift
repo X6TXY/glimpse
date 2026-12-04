@@ -1,6 +1,7 @@
 import AppKit
 import Common
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Clipboard / disk output shared by overlay, annotator and pins.
 enum Output {
@@ -39,7 +40,11 @@ final class ClickPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-enum OverlayAction { case copy, save, saveGIF, edit, pin, close, closeAll }
+enum OverlayAction {
+    case copy, save, saveGIF, edit, pin, close, closeAll
+    /// Another screenshot (or image file) was dropped onto this one.
+    case combine([URL])
+}
 
 struct OverlayButton: View {
     let symbol: String
@@ -82,6 +87,7 @@ struct OverlayItem: Identifiable {
 struct OverlayView: View {
     let item: OverlayItem
     let actions: (OverlayAction) -> Void
+    @State private var dropTarget = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,6 +109,35 @@ struct OverlayView: View {
                 }
                 .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
                 .onTapGesture(count: 2) { actions(.edit) }
+                // Drop another screenshot here to combine the two in the editor.
+                .onDrop(of: [.fileURL], isTargeted: item.isVideo ? nil : $dropTarget) { providers in
+                    guard !item.isVideo else { return false }
+                    var urls: [URL] = []
+                    let group = DispatchGroup()
+                    for p in providers {
+                        group.enter()
+                        _ = p.loadObject(ofClass: URL.self) { url, _ in
+                            DispatchQueue.main.async { if let url { urls.append(url) }; group.leave() }
+                        }
+                    }
+                    group.notify(queue: .main) {
+                        let images = urls.filter { $0 != item.url && NSImage(contentsOf: $0) != nil }
+                        if !images.isEmpty { actions(.combine(images)) }
+                    }
+                    return true
+                }
+                .overlay {
+                    if dropTarget {
+                        ZStack {
+                            Color.accentColor.opacity(0.28)
+                            Label("Combine", systemImage: "rectangle.on.rectangle")
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(.black.opacity(0.55), in: Capsule())
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
             HStack(spacing: 2) {
                 OverlayButton(symbol: "doc.on.doc", help: "Copy") { actions(.copy) }
                 OverlayButton(symbol: "square.and.arrow.down", help: "Save to Desktop") { actions(.save) }
@@ -155,7 +190,13 @@ struct OverlayListView: View {
                                 Button("Save to Desktop") { actions(item, .save) }
                                 if item.isVideo { Button("Save as GIF") { actions(item, .saveGIF) } }
                                 Button(item.isVideo ? "Edit Recording" : "Annotate") { actions(item, .edit) }
-                                if !item.isVideo { Button("Pin on Screen") { actions(item, .pin) } }
+                                if !item.isVideo {
+                                    Button("Pin on Screen") { actions(item, .pin) }
+                                    let others = model.visible.filter { $0.id != item.id && !$0.isVideo }
+                                    if !others.isEmpty {
+                                        Button("Combine with All Screenshots") { actions(item, .combine(others.map(\.url))) }
+                                    }
+                                }
                                 Divider()
                                 Button("Close") { actions(item, .close) }
                                 Button("Close All") { actions(item, .closeAll) }
@@ -291,6 +332,17 @@ final class OverlayStack {
             }
         case .saveGIF:
             Video.saveGIF(from: url)
+        case .combine(let others):
+            // Opens the editor with the other images placed next to this one; the result replaces this screenshot.
+            let opened = Annotator.open(url: url, combining: others) { [weak self] result in
+                var image: NSImage?
+                if let result {
+                    try? result.write(to: url)
+                    image = NSImage(data: result)
+                }
+                self?.endEditing(id, image: image)
+            }
+            if opened != nil { beginEditing(id) }
         case .edit:
             // The thumbnail steps aside while it is being edited and returns (updated) when the editor closes.
             if item.isVideo {
@@ -348,7 +400,7 @@ final class PinView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { PinWindow.close(window) } else { window?.performDrag(with: event) }
+        if event.clickCount == 2 { PinWindow.close(window) } else { window?.makeKey(); window?.performDrag(with: event) }
     }
 
     /// Scroll to resize, ⌥-scroll to change opacity. Direct manipulation: follows the wheel, no easing.
@@ -372,17 +424,67 @@ final class PinView: NSView {
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copyImage), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Annotate", action: #selector(annotate), keyEquivalent: "").target = self
+        let opacity = menu.addItem(withTitle: "Opacity", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for pct in [100, 80, 60, 40] {
+            let item = sub.addItem(withTitle: "\(pct)%", action: #selector(setOpacity(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = pct
+            item.state = Int(((window?.alphaValue ?? 1) * 100).rounded()) == pct ? .on : .off
+        }
+        opacity.submenu = sub
+        menu.addItem(withTitle: "Lock (Click Through)", action: #selector(lock), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Close", action: #selector(closePin), keyEquivalent: "").target = self
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
+    @objc private func setOpacity(_ sender: NSMenuItem) { window?.alphaValue = CGFloat(sender.tag) / 100 }
+
+    /// Clicks pass through to the apps underneath until the pin is unlocked from the menu bar.
+    @objc private func lock() {
+        guard let window else { return }
+        window.ignoresMouseEvents = true
+        PinWindow.locked.append(window)
+        Toast.show("Pin locked — unlock it from the Glimpse menu")
+    }
+
+    /// Arrow keys move the pin by 1 pt (10 with ⇧), Esc closes it.
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        guard let w = window else { return }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        var o = w.frame.origin
+        switch event.keyCode {
+        case 123: o.x -= step
+        case 124: o.x += step
+        case 125: o.y -= step
+        case 126: o.y += step
+        case 53: PinWindow.close(w); return
+        default: super.keyDown(with: event); return
+        }
+        w.setFrameOrigin(o)
+    }
+
     @objc private func copyImage() { Output.copy(url: url); Toast.show("Copied") }
+    override func mouseUp(with event: NSEvent) { window?.makeKey() }
     @objc private func annotate() { Annotator.open(url: url) }
     @objc private func closePin() { PinWindow.close(window) }
 }
 
+final class PinPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 enum PinWindow {
     private static var pins: [NSPanel] = []
+    /// Pins that let clicks through; unlocked all at once from the menu.
+    static var locked: [NSWindow] = []
+
+    static func unlockAll() {
+        locked.forEach { $0.ignoresMouseEvents = false }
+        locked = []
+    }
 
     /// `from` is the on-screen frame the pin should grow out of (its thumbnail), for object permanence.
     static func open(url: URL, from: NSRect? = nil) {
@@ -391,8 +493,9 @@ enum PinWindow {
         let scale = min(1, visible.width * 0.6 / image.size.width, visible.height * 0.6 / image.size.height)
         let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
         let target = NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
-        let panel = NSPanel(contentRect: target, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = PinPanel(contentRect: target, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
+        panel.becomesKeyOnlyIfNeeded = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -420,6 +523,7 @@ enum PinWindow {
 
     static func close(_ window: NSWindow?) {
         guard let window else { return }
+        locked.removeAll { $0 === window }
         Motion.run(0.14, Motion.easeOutQuad, { window.animator().alphaValue = 0 }) { window.orderOut(nil) }
     }
 }
