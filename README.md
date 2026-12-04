@@ -176,16 +176,40 @@ Options live in **Recording Options** in the menu:
   *Opacity* to fade it, right-click → *Lock* to let clicks pass through to the app underneath (*Unlock Pinned
   Screenshots* in the menu brings them back), double-click or Esc to close.
 - **Hide Desktop Icons:** covers the icons with a copy of the wallpaper; nothing is changed in Finder.
-- **Capture History:** the last 10 screenshots, to bring one back into the list.
+- **Capture History:** every screenshot and recording of the last 30 days, filterable, in its own window.
+  *Restore Closed Capture* brings back the last card you closed.
+
+## New in 0.3
+
+- **All-in-One (⌥⇧1):** one panel with every mode, plus a locked aspect ratio (1:1, 4:3, 16:9, 9:16) or a fixed
+  pixel size for the next area selection. ⇧ while dragging forces a square.
+- **Scrolling capture (⌥⇧7):** select an area, scroll (or turn on auto-scroll), click Done — the frames are stitched
+  into one tall image; sticky headers and footers are kept once.
+- **Window screenshots:** shadow on/off and an optional background (Capture Options).
+- **Crosshair guides** and **freeze screen** while selecting (Capture Options).
+- **Backgrounds:** 14 gradients, plain colours, the desktop wallpaper or your own picture; padding, aspect ratio,
+  position, corner radius, shadow, and *Use These Settings by Default*.
+- **Editor:** curved and double-headed arrows, outlined / label / shadow text, smoothed pencil, colour picker
+  (eyedropper), crop proportions and edge snapping, rotate / flip / half / double size, and *Save Project…*
+  (`.glimpse` files keep every annotation editable — open them with *Open…*).
+- **Recording:** Record Fullscreen, Record Window, Record GIF, 30/60 fps, hide desktop icons while recording,
+  large or rounded-square webcam bubble, keystroke overlay.
+- **Studio:** in the recording editor, *Studio* re-renders the video with automatic zooms on your clicks,
+  a gradient background, rounded corners and a 16:9, 1:1 or 9:16 format.
+- **OCR** recognises every language macOS supports and reads QR codes.
+- **Check for Updates…** in the menu; Russian interface.
 - **Open With → Glimpse** on any image opens it in the annotation editor.
 
 ## Limitations
 
 - Recording, the webcam bubble, click highlights and the recording editor have had little real-world testing.
 - Audio, keystrokes and the combine/crop/blur tools are new and have only been checked in offscreen renders.
-- No scrolling capture, no cloud upload, no drawing on top of videos.
-- Still captures go through the system `screencapture` tool.
-- English-only interface.
+- Scrolling capture, Studio, All-in-One and the new editor tools are new; Studio and stitching were checked with
+  test files, the rest in offscreen renders.
+- No cloud upload, no drawing on top of videos.
+- Window and fullscreen stills go through the system `screencapture` tool.
+- The update check uses the public GitHub API, so it only works while this repository is public.
+- English and Russian interface.
 
 ## Development
 

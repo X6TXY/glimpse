@@ -85,17 +85,18 @@ final class WebcamBubble {
     var windowNumber: Int { panel.windowNumber }
 
     /// Asks for camera access if needed. Nil when there is no camera or access was refused.
-    static func make(in rect: CGRect) async -> WebcamBubble? {
+    static func make(in rect: CGRect, large: Bool = false, square: Bool = false) async -> WebcamBubble? {
         guard await AVCaptureDevice.requestAccess(for: .video),
               let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device) else { return nil }
-        return await MainActor.run { WebcamBubble(input: input, rect: rect) }
+        return await MainActor.run { WebcamBubble(input: input, rect: rect, large: large, square: square) }
     }
 
-    private init?(input: AVCaptureDeviceInput, rect: CGRect) {
+    private init?(input: AVCaptureDeviceInput, rect: CGRect, large: Bool, square: Bool) {
         guard session.canAddInput(input) else { return nil }
         session.addInput(input)
-        let side = max(110, min(200, min(rect.width, rect.height) * 0.28))
+        let side = large ? max(160, min(320, min(rect.width, rect.height) * 0.42))
+                         : max(110, min(200, min(rect.width, rect.height) * 0.28))
         let frame = NSRect(x: rect.minX + 24, y: rect.minY + 24, width: side, height: side)
         panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -112,7 +113,8 @@ final class WebcamBubble {
         let preview = AVCaptureVideoPreviewLayer(session: session)
         preview.videoGravity = .resizeAspectFill
         preview.frame = view.bounds
-        preview.cornerRadius = side / 2
+        preview.cornerRadius = square ? side * 0.22 : side / 2
+        preview.cornerCurve = .continuous
         preview.masksToBounds = true
         preview.borderWidth = 3
         preview.borderColor = NSColor.white.cgColor
@@ -218,5 +220,50 @@ final class KeystrokeOverlay {
         monitors = []
         hideWork?.cancel()
         panel.orderOut(nil)
+    }
+}
+
+/// Remembers where and when the user clicked during a recording, for the auto-zoom in Studio.
+/// Saved next to the movie as `<movie>.clicks.json`: times in seconds, positions as fractions of the area (top-left origin).
+final class ClickLog {
+    private var monitors: [Any] = []
+    private var clicks: [(Date, CGPoint)] = []
+    private let rect: CGRect
+
+    init(rect: CGRect) {
+        self.rect = rect
+        let handler: (NSEvent) -> Void = { [weak self] _ in self?.clicks.append((Date(), NSEvent.mouseLocation)) }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: handler) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { handler($0); return $0 }) { monitors.append(m) }
+    }
+
+    func stop(start: Date?, movie: URL?) {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        guard let start, let movie else { return }
+        let list: [[String: Double]] = clicks.compactMap { date, p in
+            guard rect.contains(p) else { return nil }
+            return ["t": date.timeIntervalSince(start),
+                    "x": Double((p.x - rect.minX) / rect.width),
+                    "y": Double((rect.maxY - p.y) / rect.height)]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: list) { try? data.write(to: ClickLog.sidecar(for: movie)) }
+    }
+
+    static func sidecar(for movie: URL) -> URL { movie.appendingPathExtension("clicks.json") }
+
+    static func load(for movie: URL) -> [(t: Double, x: Double, y: Double)] {
+        guard let data = try? Data(contentsOf: sidecar(for: movie)),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Double]] else { return [] }
+        return list.compactMap { d in
+            guard let t = d["t"], let x = d["x"], let y = d["y"] else { return nil }
+            return (t, x, y)
+        }
+    }
+
+    /// Copies the clicks of `from` to `to`, keeping only [start, end] and shifting them to start at 0.
+    static func copy(from: URL, to: URL, start: Double, end: Double) {
+        let list = load(for: from).filter { $0.t >= start && $0.t <= end }.map { ["t": $0.t - start, "x": $0.x, "y": $0.y] }
+        if let data = try? JSONSerialization.data(withJSONObject: list) { try? data.write(to: sidecar(for: to)) }
     }
 }

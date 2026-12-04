@@ -147,7 +147,7 @@ struct SettingsView: View {
             Text("Keyboard Shortcuts").font(.system(size: 13, weight: .semibold))
             ForEach(shortcuts.actions, id: \.id) { action in
                 HStack {
-                    Text(action.title).font(.system(size: 13))
+                    Text(tr(action.title)).font(.system(size: 13))
                     Spacer()
                     RecorderButton(id: action.id)
                     Button { shortcuts.set(nil, for: action.id) } label: {

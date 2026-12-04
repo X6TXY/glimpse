@@ -15,7 +15,7 @@ final class Recorder: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
     /// `rect` is in global Cocoa coordinates on `screen`.
     /// Our own windows are left out of the video, except those listed in `include` (click ripples, camera bubble).
     func start(rect: CGRect, screen: NSScreen, to url: URL, include: [Int] = [],
-               microphone: Bool = false, systemAudio: Bool = false, cursor: Bool = true) async throws {
+               microphone: Bool = false, systemAudio: Bool = false, cursor: Bool = true, fps: Int32 = 60) async throws {
         guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
             throw NSError(domain: "Glimpse", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown display"])
         }
@@ -35,7 +35,7 @@ final class Recorder: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
                                 width: rect.width, height: rect.height)
         cfg.width = Int(rect.width * scale) / 2 * 2
         cfg.height = Int(rect.height * scale) / 2 * 2
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: fps)
         cfg.showsCursor = cursor
         cfg.capturesAudio = systemAudio
         cfg.excludesCurrentProcessAudio = true

@@ -29,7 +29,9 @@ final class SelectorView: NSView {
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
     override func mouseMoved(with event: NSEvent) {
         NSCursor.crosshair.set()
-        track(convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        track(p)
+        if let r = fixedRect(at: p) { selection = r; needsDisplay = true }
     }
 
     // MARK: Magnifier
@@ -47,7 +49,15 @@ final class SelectorView: NSView {
         return CGRect(x: x, y: y, width: s, height: s + 22)
     }
 
+    /// Full-height and full-width guide lines through the pointer (Capture Options → Crosshair).
+    static var crosshair: Bool { UserDefaults.standard.bool(forKey: "crosshair") }
+
     private func track(_ p: CGPoint) {
+        if SelectorView.crosshair {
+            pointer = p
+            needsDisplay = true
+            return
+        }
         guard frozen != nil else { return }
         if let old = pointer { setNeedsDisplay(loupeRect(at: old).insetBy(dx: -4, dy: -4)) }
         pointer = p
@@ -92,7 +102,21 @@ final class SelectorView: NSView {
         (text as NSString).draw(at: CGPoint(x: tag.minX + 7, y: tag.minY + 2), withAttributes: attrs)
     }
 
+    /// Width ÷ height the selection is locked to (nil = free). Holding ⇧ locks it to a square.
+    var aspect: CGFloat?
+    /// A fixed selection size in points: the frame follows the pointer and a click places it.
+    var fixedSize: CGSize?
+
+    private func fixedRect(at p: CGPoint) -> CGRect? {
+        guard let size = fixedSize else { return nil }
+        var r = CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height)
+        r.origin.x = max(bounds.minX, min(r.minX, bounds.maxX - r.width))
+        r.origin.y = max(bounds.minY, min(r.minY, bounds.maxY - r.height))
+        return r.integral
+    }
+
     override func mouseDown(with e: NSEvent) {
+        if fixedSize != nil { return }
         start = convert(e.locationInWindow, from: nil)
         selection = .zero
     }
@@ -100,13 +124,22 @@ final class SelectorView: NSView {
     override func mouseDragged(with e: NSEvent) {
         track(convert(e.locationInWindow, from: nil))
         guard let s = start else { return }
-        let p = convert(e.locationInWindow, from: nil)
+        var p = convert(e.locationInWindow, from: nil)
+        let ratio = e.modifierFlags.contains(.shift) ? 1 : aspect
+        if let ratio, ratio > 0 {
+            // Keep the locked proportions, driven by whichever side was dragged further.
+            let dx = p.x - s.x, dy = p.y - s.y
+            var w = abs(dx), h = abs(dy)
+            if w / ratio > h { h = w / ratio } else { w = h * ratio }
+            p = CGPoint(x: s.x + (dx < 0 ? -w : w), y: s.y + (dy < 0 ? -h : h))
+        }
         selection = CGRect(x: min(s.x, p.x), y: min(s.y, p.y), width: abs(s.x - p.x), height: abs(s.y - p.y))
             .intersection(bounds)
         needsDisplay = true
     }
 
     override func mouseUp(with e: NSEvent) {
+        if let r = fixedRect(at: convert(e.locationInWindow, from: nil)) { onDone(r); return }
         guard start != nil else { return }
         start = nil
         onDone(selection.width < 5 || selection.height < 5 ? bounds : selection.integral)
@@ -122,8 +155,22 @@ final class SelectorView: NSView {
         if e.keyCode == 53 { glimpseLog("cancel: esc key event"); onDone(nil) } else { super.keyDown(with: e) }
     }
 
+    private func drawCrosshair() {
+        guard SelectorView.crosshair, let p = pointer else { return }
+        let x = p.x.rounded() + 0.5, y = p.y.rounded() + 0.5
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: x, y: bounds.minY)); path.line(to: CGPoint(x: x, y: bounds.maxY))
+        path.move(to: CGPoint(x: bounds.minX, y: y)); path.line(to: CGPoint(x: bounds.maxX, y: y))
+        path.lineWidth = 1
+        NSColor.black.withAlphaComponent(0.5).setStroke()
+        path.stroke()
+        path.setLineDash([4, 4], count: 2, phase: 0)
+        NSColor.white.setStroke()
+        path.stroke()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        defer { drawLoupe() }
+        defer { drawCrosshair(); drawLoupe() }
         NSColor.black.withAlphaComponent(0.3).setFill()
         bounds.fill()
         guard selection.width > 0 else {
@@ -196,6 +243,10 @@ enum AreaSelector {
 
     /// Calls back with the chosen rect in global Cocoa coordinates (bottom-left origin) and its screen, or nil if cancelled.
     /// With `freeze` the screen is photographed first and the third argument is the selected part of that picture.
+    /// Proportions / fixed size for the next selection only (set by the all-in-one panel).
+    static var nextAspect: CGFloat?
+    static var nextSize: CGSize?
+
     static func pick(freeze: Bool = false, _ completion: @escaping (CGRect?, NSScreen?, CGImage?) -> Void) {
         guard !isActive else { return }
         guard freeze else { present([:], completion); return }
@@ -226,6 +277,8 @@ enum AreaSelector {
             w.isReleasedWhenClosed = false
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             let view = SelectorView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            view.aspect = nextAspect
+            view.fixedSize = nextSize
             let frozen = shots[screen.displayID]
             view.frozen = frozen
             view.onDone = { local in
@@ -258,6 +311,8 @@ enum AreaSelector {
         }
         // The overlay never becomes key and Glimpse never becomes active: either would take focus from the
         // app underneath and make it dismiss its menus, popovers and modal views. Esc is a temporary hotkey.
+        nextAspect = nil
+        nextSize = nil
         let views = windows.compactMap { $0.contentView?.subviews.first as? SelectorView }
         escape = HotKey(keyCode: 53, modifiers: 0) { glimpseLog("cancel: esc hotkey"); views.first?.onDone(nil) }
         windows.forEach { $0.orderFrontRegardless() }

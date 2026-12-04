@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Common
 import SwiftUI
+import UniformTypeIdentifiers
 import Vision
 
 enum CaptureMode { case area, window, fullscreen, text }
@@ -18,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var webcamItem: NSMenuItem!
     private var keystrokes: KeystrokeOverlay?
     private var unlockItem: NSMenuItem!
+    private var restoreItem: NSMenuItem!
+    private var listMenu = NSMenu()
+    private var captureMenu = NSMenu()
+    private var updateItem: NSMenuItem!
     private var recordingMenu = NSMenu()
     private var busy = false
     private var recent: [URL] = []
@@ -48,11 +53,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("recordMic", "Record Microphone", false),
         ("recordSystemAudio", "Record Computer Audio", false),
         ("showCursor", "Show Cursor", true),
+        ("fps60", "60 Frames per Second (off: 30)", true),
+        ("hideDesktopWhileRecording", "Hide Desktop Icons While Recording", false),
+        ("webcamLarge", "Large Webcam Bubble", false),
+        ("webcamSquare", "Rounded-Square Webcam Bubble", false),
+    ]
+
+    private static let captureOptions: [(key: String, title: String, initial: Bool)] = [
+        ("windowShadow", "Window Screenshots: Shadow", true),
+        ("windowBackground", "Window Screenshots: Background", false),
+        ("freezeScreen", "Freeze Screen While Selecting", true),
+        ("crosshair", "Crosshair Guides While Selecting", false),
     ]
 
     private func option(_ key: String) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool
-            ?? AppDelegate.recordingOptions.first { $0.key == key }?.initial ?? false
+            ?? (AppDelegate.recordingOptions + AppDelegate.captureOptions).first { $0.key == key }?.initial ?? false
     }
 
     private var showWebcam: Bool {
@@ -69,6 +85,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let args = CommandLine.arguments
+        if args.contains("--scroll-test") {
+            let (got, want) = ScrollCapture.selfTest()
+            print("stitched \(got) px, expected \(want) px")
+            exit(got == want ? 0 : 1)
+        }
         if args.contains("--capture-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.capture(.area) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { AreaSelector.debugFinish(CGRect(x: 200, y: 200, width: 600, height: 400)) }
@@ -93,6 +114,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if let i = args.firstIndex(of: "--studio-test"), args.count > i + 2 {
+            Task {
+                let ok = await Studio.export(URL(fileURLWithPath: args[i + 1]), options: StudioOptions(),
+                                             to: URL(fileURLWithPath: args[i + 2]))
+                print(ok ? "studio ok" : "studio failed")
+                exit(ok ? 0 : 1)
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--gif"), args.count > i + 2 {
             Task {
                 let ok = await GIF.make(from: URL(fileURLWithPath: args[i + 1]), to: URL(fileURLWithPath: args[i + 2]))
@@ -107,13 +137,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu = NSMenu()
         menu.delegate = self
+        add("All-in-One…", "square.grid.2x2", #selector(showAllInOne), shortcut: "allinone")
         add("Capture Area", "rectangle.dashed", #selector(captureArea), shortcut: "area")
         previousItem = add("Capture Previous Area", "arrow.clockwise", #selector(capturePrevious), shortcut: "previous")
         add("Capture Fullscreen", "display", #selector(captureFullscreen), shortcut: "fullscreen")
         add("Capture Window", "macwindow", #selector(captureWindow), shortcut: "window")
+        add("Capture Scrolling", "arrow.up.and.down.text.horizontal", #selector(captureScrolling), shortcut: "scrolling")
         add("Self-Timer (5 s)", "timer", #selector(captureDelayed))
         add("Capture Text (OCR)", "text.viewfinder", #selector(captureText), shortcut: "text")
         add("Record Screen", "video", #selector(toggleRecording), shortcut: "record")
+        add("Record Fullscreen", "display", #selector(recordFullscreen))
+        add("Record Window", "macwindow", #selector(recordWindow))
+        add("Record GIF", "photo.stack", #selector(recordGIF))
         menu.addItem(.separator())
         desktopItem = add("Hide Desktop Icons", "eye.slash", #selector(toggleDesktopIcons))
         menu.addItem(.separator())
@@ -122,10 +157,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Pin Clipboard Image", "pin", #selector(pinClipboard))
         unlockItem = add("Unlock Pinned Screenshots", "lock.open", #selector(unlockPins))
         menu.addItem(.separator())
-        let recentItem = add("Capture History", "clock.arrow.circlepath", nil)
-        recentItem.submenu = recentMenu
+        restoreItem = add("Restore Closed Capture", "arrow.uturn.backward", #selector(restoreClosed))
+        let listItem = add("Capture List", "rectangle.stack", nil)
+        listItem.submenu = listMenu
+        add("Capture History…", "clock.arrow.circlepath", #selector(showHistory))
         menu.addItem(.separator())
         copyItem = add("Copy to Clipboard After Capture", nil, #selector(toggleAutoCopy))
+        let cap = add("Capture Options", "camera.aperture", nil)
+        cap.submenu = captureMenu
+        for o in AppDelegate.captureOptions {
+            let item = captureMenu.addItem(withTitle: o.title, action: #selector(toggleRecordingOption(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = o.key
+        }
         let rec = add("Recording Options", "record.circle", nil)
         rec.submenu = recordingMenu
         for o in AppDelegate.recordingOptions {
@@ -138,6 +182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem = add("Launch at Login", nil, #selector(toggleLogin))
         let settings = add("Settings…", nil, #selector(openSettings))
         settings.keyEquivalent = ","
+        Updater.start(repo: "X6TXY/glimpse")
+        updateItem = Updater.shared.menuItem()
+        menu.addItem(updateItem)
         menu.addItem(withTitle: "Quit Glimpse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
 
@@ -156,6 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.register(id: "fullscreen", title: "Capture Fullscreen", default: Shortcut(keyCode: 20, modifiers: mods)) { [weak self] in self?.capture(.fullscreen) }
         s.register(id: "text", title: "Capture Text (OCR)", default: Shortcut(keyCode: 21, modifiers: mods)) { [weak self] in self?.capture(.text) }
         s.register(id: "record", title: "Record Screen / Stop", default: Shortcut(keyCode: 23, modifiers: mods)) { [weak self] in self?.toggleRecording() }
+        s.register(id: "allinone", title: "All-in-One", default: Shortcut(keyCode: 18, modifiers: mods)) { [weak self] in self?.showAllInOne() }
+        s.register(id: "scrolling", title: "Capture Scrolling", default: Shortcut(keyCode: 26, modifiers: mods)) { [weak self] in self?.captureScrolling() }
         s.register(id: "previous", title: "Capture Previous Area", default: Shortcut(keyCode: 22, modifiers: mods)) { [weak self] in self?.capturePrevious() }
     }
 
@@ -177,30 +226,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (id, item) in shortcutItems { Shortcuts.shared.shortcut(id)?.apply(to: item) }
         copyItem.state = autoCopy ? .on : .off
         unlockItem.isHidden = PinWindow.locked.isEmpty
-        for item in recordingMenu.items {
+        restoreItem.isHidden = !overlays.canRestore
+        listMenu.removeAllItems()
+        for (title, right) in [("Bottom Left", false), ("Bottom Right", true)] {
+            let item = listMenu.addItem(withTitle: title, action: #selector(setListSide(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = right ? 1 : 0
+            item.state = ListSettings.onRight == right ? .on : .off
+        }
+        listMenu.addItem(.separator())
+        let header = listMenu.addItem(withTitle: "Close Cards Automatically", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        for (title, secs) in [("Never", 0), ("After 10 Seconds", 10), ("After 30 Seconds", 30), ("After 1 Minute", 60), ("After 5 Minutes", 300)] {
+            let item = listMenu.addItem(withTitle: title, action: #selector(setAutoClose(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = secs
+            item.state = ListSettings.autoClose == secs ? .on : .off
+        }
+        for item in recordingMenu.items + captureMenu.items {
             if let key = item.representedObject as? String { item.state = option(key) ? .on : .off }
         }
         loginItem.state = LaunchAtLogin.isEnabled ? .on : .off
         previousItem.isHidden = lastArea == nil
-        desktopItem.title = DesktopIcons.hidden ? "Show Desktop Icons" : "Hide Desktop Icons"
+        desktopItem.title = tr(DesktopIcons.hidden ? "Show Desktop Icons" : "Hide Desktop Icons")
         desktopItem.image = NSImage(systemSymbolName: DesktopIcons.hidden ? "eye" : "eye.slash", accessibilityDescription: nil)
-        recentMenu.removeAllItems()
-        recent = recent.filter { FileManager.default.fileExists(atPath: $0.path) }
-        if recent.isEmpty { recentMenu.addItem(withTitle: "No captures yet", action: nil, keyEquivalent: "") }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        for (i, url) in recent.enumerated() {
-            let date = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
-            let item = recentMenu.addItem(withTitle: f.string(from: date), action: #selector(reopen(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = i
-            if let img = NSImage(contentsOf: url) {
-                let h: CGFloat = 36
-                item.image = NSImage(size: NSSize(width: min(90, h * img.size.width / max(1, img.size.height)), height: h), flipped: false) {
-                    img.draw(in: $0)
-                    return true
-                }
+        Updater.shared.refresh(updateItem)
+        localize(menu)
+
+    }
+
+    @objc private func showHistory() {
+        HistoryWindow.show { [weak self] url, video in self?.reopenFromHistory(url, video: video) }
+    }
+
+    /// History files stay in the history; the card works on a copy.
+    private func reopenFromHistory(_ url: URL, video: Bool) {
+        let copy = tmp.appendingPathComponent(UUID().uuidString + "." + url.pathExtension)
+        guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else { return }
+        if video {
+            Task { @MainActor in
+                let poster = await Video.poster(copy)
+                self.overlays.add(url: copy, poster: poster?.image, duration: poster?.duration ?? 0)
             }
+        } else {
+            overlays.add(url: copy)
         }
     }
 
@@ -212,8 +281,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func captureWindow() { capture(.window) }
     @objc private func captureFullscreen() { capture(.fullscreen) }
     @objc private func captureText() { capture(.text) }
+
+    @objc private func captureScrolling() {
+        guard !busy, !AreaSelector.isActive, !ScrollCapture.isActive, hasScreenAccess() else { return }
+        busy = true
+        overlays.setHidden(true)
+        AreaSelector.pick { [weak self] rect, screen, _ in
+            guard let self else { return }
+            guard let rect, let screen else { self.finishCapture(nil, mode: .area); return }
+            Toast.show("Scroll the content — click Done when finished")
+            ScrollCapture.start(rect: rect, screen: screen) { [weak self] image in
+                guard let self else { return }
+                guard let image, let url = self.write(image, scale: screen.backingScaleFactor) else {
+                    self.finishCapture(nil, mode: .area)
+                    return
+                }
+                self.finishCapture(url, mode: .area)
+            }
+        }
+    }
     @objc private func toggleAutoCopy() { autoCopy.toggle() }
     @objc private func unlockPins() { PinWindow.unlockAll() }
+    @objc private func restoreClosed() { overlays.restore() }
+    @objc private func setListSide(_ sender: NSMenuItem) { ListSettings.onRight = sender.tag == 1; overlays.relayout() }
+    @objc private func setAutoClose(_ sender: NSMenuItem) { ListSettings.autoClose = sender.tag }
 
     @objc private func toggleRecordingOption(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
@@ -262,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openImage() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image] + [UTType(filenameExtension: "glimpse")].compactMap { $0 }
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url { Annotator.open(url: url) }
     }
@@ -334,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlays.setHidden(true)
         switch mode {
         case .area, .text:
-            AreaSelector.pick(freeze: true) { [weak self] rect, screen, still in
+            AreaSelector.pick(freeze: option("freezeScreen")) { [weak self] rect, screen, still in
                 guard let self else { return }
                 guard let rect else { self.finishCapture(nil, mode: mode); return }
                 if mode == .area { self.lastArea = rect }
@@ -345,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         case .window:
-            shoot(["-i", "-W"], mode: mode)
+            shoot(["-i", "-W"] + (option("windowShadow") ? [] : ["-o"]), mode: mode)
         case .fullscreen:
             let mouse = NSEvent.mouseLocation
             let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
@@ -387,9 +478,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlays.setHidden(false)
         guard let url else { return }
         if mode == .text { recognizeText(url); return }
+        if mode == .window, option("windowBackground"), let image = NSImage(contentsOf: url),
+           let rep = image.representations.first {
+            var style = BackdropStyle.saved
+            if style.isNone { style.source = "gradient:1" }
+            let px = CGFloat(rep.pixelsWide) / max(1, image.size.width)
+            if let data = style.render(image, pixelsPerPoint: px) { try? data.write(to: url) }
+        }
         if autoCopy { Output.copy(url: url) }
         recent.insert(url, at: 0)
         if recent.count > 10 { recent.removeLast(recent.count - 10) }
+        CaptureHistory.shared.add(url, video: false)
         overlays.add(url: url)
     }
 
@@ -403,7 +502,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["ru-RU", "en-US"]
+            // Every language Vision can read, detected automatically; the user's own languages first.
+            let supported = (try? request.supportedRecognitionLanguages()) ?? ["en-US"]
+            let preferred = Locale.preferredLanguages.flatMap { lang in supported.filter { $0.hasPrefix(String(lang.prefix(2))) } }
+            request.recognitionLanguages = Array(NSOrderedSet(array: preferred + ["ru-RU", "en-US"] + supported)) as? [String] ?? supported
+            request.automaticallyDetectsLanguage = true
             // QR codes and barcodes in the area are read too; their contents win over the text around them.
             var codes: [String] = []
             let barcodes = VNDetectBarcodesRequest { req, _ in
@@ -437,19 +540,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.title = ""
     }
 
-    @objc private func toggleRecording() {
+    @objc private func showAllInOne() {
+        AllInOne.toggle { [weak self] mode in
+            guard let self else { return }
+            switch mode {
+            case .area: self.capture(.area)
+            case .previous: self.capturePrevious()
+            case .window: self.capture(.window)
+            case .fullscreen: self.capture(.fullscreen)
+            case .scrolling: self.captureScrolling()
+            case .text: self.capture(.text)
+            case .record: self.toggleRecording()
+            case .recordFullscreen: self.recordFullscreen()
+            case .recordWindow: self.recordWindow()
+            case .gif: self.recordGIF()
+            }
+        }
+    }
+
+    /// Set while the current recording should become a GIF when it stops.
+    private var recordingGIF = false
+    private var hidDesktopForRecording = false
+    private var clickLog: ClickLog?
+
+    @objc private func toggleRecording() { startRecording(.area) }
+    @objc private func recordFullscreen() { startRecording(.fullscreen) }
+    @objc private func recordWindow() { startRecording(.window) }
+    @objc private func recordGIF() { startRecording(.area, gif: true) }
+
+    private enum RecordTarget { case area, fullscreen, window }
+
+    /// The front window of the app in front (not Glimpse), in global Cocoa coordinates.
+    private func frontWindowRect() -> (CGRect, NSScreen)? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let info = list.first(where: { ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier
+                                              && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+              let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+              let primary = NSScreen.screens.first else { return nil }
+        let r = CGRect(x: b["X"] ?? 0, y: primary.frame.maxY - (b["Y"] ?? 0) - (b["Height"] ?? 0),
+                       width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(r) }) else { return nil }
+        return (r.intersection(screen.frame), screen)
+    }
+
+    private func startRecording(_ target: RecordTarget, gif: Bool = false) {
         if recorder.isRecording { stopRecording(); return }
         guard !busy, !AreaSelector.isActive, hasScreenAccess() else { return }
         busy = true
-        AreaSelector.pick { [weak self] rect, screen, _ in
-            guard let self else { return }
+        recordingGIF = gif
+        switch target {
+        case .area:
+            AreaSelector.pick { [weak self] rect, screen, _ in self?.beginRecording(rect: rect, screen: screen) }
+        case .fullscreen:
+            let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+            beginRecording(rect: screen?.frame, screen: screen)
+        case .window:
+            guard let (rect, screen) = frontWindowRect() else {
+                busy = false
+                Toast.show("No window to record — click the window first")
+                return
+            }
+            beginRecording(rect: rect, screen: screen)
+        }
+    }
+
+    private func beginRecording(rect: CGRect?, screen: NSScreen?) {
+        do {
             guard let rect, let screen else { self.busy = false; return }
             let url = self.tmp.appendingPathComponent(UUID().uuidString + ".mp4")
+            if option("hideDesktopWhileRecording"), !DesktopIcons.hidden {
+                DesktopIcons.toggle()
+                hidDesktopForRecording = true
+            }
+            self.clickLog = ClickLog(rect: rect)
             Task { @MainActor in
                 // Extras are our own windows that should be part of the video.
                 if self.highlightClicks { self.clickHighlighter = ClickHighlighter(screen: screen) }
                 if self.showWebcam {
-                    self.webcam = await WebcamBubble.make(in: rect)
+                    self.webcam = await WebcamBubble.make(in: rect, large: self.option("webcamLarge"), square: self.option("webcamSquare"))
                     if self.webcam == nil { Toast.show("Camera unavailable — recording without it") }
                 }
                 if self.option("showKeystrokes") {
@@ -462,7 +631,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try await self.recorder.start(rect: rect, screen: screen, to: url, include: include,
                                                   microphone: self.option("recordMic"),
                                                   systemAudio: self.option("recordSystemAudio"),
-                                                  cursor: self.option("showCursor"))
+                                                  cursor: self.option("showCursor"),
+                                                  fps: self.option("fps60") ? 60 : 30)
                     self.beginRecordingUI()
                 } catch {
                     self.stopExtras()
@@ -495,6 +665,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         webcam = nil
         keystrokes?.stop()
         keystrokes = nil
+        if hidDesktopForRecording, DesktopIcons.hidden { DesktopIcons.toggle() }
+        hidDesktopForRecording = false
     }
 
     private func endRecordingUI() {
@@ -508,10 +680,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func stopRecording() {
+        let started = recorder.startedAt
         Task { @MainActor in
             let file = await self.recorder.stop()
+            self.clickLog?.stop(start: started, movie: file)
+            self.clickLog = nil
             self.endRecordingUI()
             guard let file else { Toast.show("Recording was empty"); return }
+            CaptureHistory.shared.add(file, video: true)
+            if self.recordingGIF { Video.saveGIF(from: file) }
+            self.recordingGIF = false
             // Recordings land in the same list as screenshots and wait there until they are closed.
             let poster = await Video.poster(file)
             self.overlays.add(url: file, poster: poster?.image, duration: poster?.duration ?? 0)
@@ -641,6 +819,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? MenuIcon.preview(MenuIcon.glimpse)?.write(to: outDir.appendingPathComponent("menu-glimpse.png"))
         let annotator = Annotator.open(url: url)
         let combined = Annotator.open(url: url, combining: [url])
+        let rotated = Annotator.open(url: url)
+        HistoryWindow.show { _, _ in }
+        let aio = NSHostingView(rootView: AllInOnePreview())
+        aio.frame = NSRect(x: 0, y: 0, width: 760, height: 118)
+        let aioHost = NSWindow(contentRect: aio.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        aioHost.contentView = aio
         let listModel = OverlayModel()
         listModel.items = (0..<7).map { i in OverlayItem(url: url, image: sample, duration: i == 0 ? 83 : nil) }
         let overlay = NSHostingView(rootView: OverlayListView(model: listModel) { _, _ in })
@@ -663,6 +847,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? selector.snapshotPNG()?.write(to: outDir.appendingPathComponent("glimpse-selector.png"))
                 try? SettingsWindow.snapshot()?.write(to: outDir.appendingPathComponent("glimpse-settings.png"))
                 try? combined?.snapshot()?.write(to: outDir.appendingPathComponent("glimpse-combine.png"))
+                try? rotated?.selfTestRotate()?.write(to: outDir.appendingPathComponent("glimpse-rotated.png"))
+                try? HistoryWindow.snapshot()?.write(to: outDir.appendingPathComponent("glimpse-history.png"))
+                try? aio.snapshotPNG()?.write(to: outDir.appendingPathComponent("glimpse-allinone.png"))
                 try? combined?.export()?.write(to: outDir.appendingPathComponent("glimpse-combine-export.png"))
                 exit(0)
             }

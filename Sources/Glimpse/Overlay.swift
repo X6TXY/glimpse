@@ -60,14 +60,28 @@ struct OverlayButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
-        .help(help)
+        .help(tr(help))
         .onHover { hovered = $0 }
         .animation(.hover, value: hovered)
     }
 }
 
+/// Where the capture list sits and whether cards close by themselves.
+enum ListSettings {
+    static var onRight: Bool {
+        get { UserDefaults.standard.bool(forKey: "listOnRight") }
+        set { UserDefaults.standard.set(newValue, forKey: "listOnRight") }
+    }
+    /// Seconds after which a card closes itself; 0 = never.
+    static var autoClose: Int {
+        get { UserDefaults.standard.integer(forKey: "listAutoClose") }
+        set { UserDefaults.standard.set(newValue, forKey: "listAutoClose") }
+    }
+}
+
 struct OverlayItem: Identifiable {
     let id = UUID()
+    var added = Date()
     var url: URL
     /// The screenshot itself, or the poster frame of a recording.
     var image: NSImage
@@ -173,8 +187,9 @@ struct OverlayListView: View {
 
     private var transition: AnyTransition {
         // Enter from the screen edge the list lives on; leave the same way, shorter. Reduce Motion: fade only.
-        Motion.reduced ? .opacity : .asymmetric(insertion: .offset(x: -24).combined(with: .opacity),
-                                                removal: .offset(x: -16).combined(with: .opacity))
+        let dir: CGFloat = ListSettings.onRight ? 1 : -1
+        return Motion.reduced ? .opacity : .asymmetric(insertion: .offset(x: 24 * dir).combined(with: .opacity),
+                                                       removal: .offset(x: 16 * dir).combined(with: .opacity))
     }
 
     var body: some View {
@@ -247,7 +262,8 @@ final class OverlayStack {
         let visible = NSScreen.main?.visibleFrame ?? .zero
         let pad = OverlayListView.pad
         let content = items.reduce(0) { $0 + $1.height } + CGFloat(max(0, items.count - 1)) * OverlayListView.spacing + pad * 2
-        return NSRect(x: visible.minX + 20 - pad, y: visible.minY + 20 - pad,
+        let x = ListSettings.onRight ? visible.maxX - 20 - OverlayItem.width - pad : visible.minX + 20 - pad
+        return NSRect(x: x, y: visible.minY + 20 - pad,
                       width: OverlayItem.width + pad * 2, height: min(content, visible.height - 8))
     }
 
@@ -277,6 +293,9 @@ final class OverlayStack {
         }
         guard let image = poster ?? NSImage(contentsOf: url), image.size.width > 0 else { return }
         let item = OverlayItem(url: url, image: image, duration: duration)
+        if sweeper == nil {
+            sweeper = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.sweep() }
+        }
         // Reserve the room first (invisible: content is bottom-anchored), then let the card slide in.
         fit(model.visible + [item])
         withAnimation(.easeOutExpo(0.28)) { model.items.append(item) }
@@ -288,9 +307,40 @@ final class OverlayStack {
         panel?.alphaValue = hidden ? 0 : 1
     }
 
+    /// Cards closed recently, newest last, so they can be brought back.
+    private var closed: [OverlayItem] = []
+    private var sweeper: Timer?
+
+    var canRestore: Bool { !closed.isEmpty }
+
     private func remove(where match: @escaping (OverlayItem) -> Bool) {
+        let gone = model.items.filter(match)
+        closed.append(contentsOf: gone.filter { FileManager.default.fileExists(atPath: $0.url.path) })
+        if closed.count > 30 { closed.removeFirst(closed.count - 30) }
         withAnimation(.easeOutQuad(0.16)) { model.items.removeAll(where: match) }
         fitAfterExit()
+    }
+
+    /// Brings back the most recently closed card.
+    func restore() {
+        guard var item = closed.popLast() else { return }
+        item.added = Date()
+        item.editing = false
+        fit(model.visible + [item])
+        withAnimation(.easeOutExpo(0.28)) { model.items.append(item) }
+    }
+
+    /// Moves the list to the other side of the screen.
+    func relayout() { fit(model.visible) }
+
+    /// Closes cards older than the auto-close time, unless the pointer is over the list.
+    private func sweep() {
+        let limit = ListSettings.autoClose
+        guard limit > 0, let panel, panel.isVisible, !panel.frame.contains(NSEvent.mouseLocation) else { return }
+        let cutoff = Date().addingTimeInterval(-Double(limit))
+        if model.items.contains(where: { !$0.editing && $0.added < cutoff }) {
+            remove { !$0.editing && $0.added < cutoff }
+        }
     }
 
     private func beginEditing(_ id: UUID) {
@@ -308,6 +358,7 @@ final class OverlayStack {
         var all = model.visible
         all.append(model.items[i])
         fit(all)
+        model.items[i].added = Date()
         withAnimation(.easeOutExpo(0.28)) { model.items[i].editing = false }
     }
 

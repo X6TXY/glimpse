@@ -47,6 +47,7 @@ enum Video {
 
 private struct VideoBar: View {
     let trim: () -> Void
+    let studio: () -> Void
     let copy: () -> Void
     let save: () -> Void
     let gif: () -> Void
@@ -56,7 +57,7 @@ private struct VideoBar: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 12, weight: .medium))
-                Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).fixedSize()
+                Text(tr(title)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).fixedSize()
             }
             .padding(.horizontal, 12).frame(height: 30)
             .foregroundStyle(prominent ? Color.white : .primary)
@@ -69,6 +70,7 @@ private struct VideoBar: View {
     var body: some View {
         HStack(spacing: 8) {
             button("Trim", "scissors", trim)
+            button("Studio", "sparkles.tv", studio)
             Spacer()
             button("Copy", "doc.on.doc", copy)
             button("Save MP4", "square.and.arrow.down", save)
@@ -115,6 +117,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                           backing: .buffered, defer: false)
         super.init()
         let bar = NSHostingView(rootView: VideoBar(trim: { [weak self] in self?.trim() },
+                                                  studio: { [weak self] in self?.studio() },
                                                   copy: { [weak self] in self?.copy() },
                                                   save: { [weak self] in self?.save() },
                                                   gif: { [weak self] in if let u = self?.url { Video.saveGIF(from: u) } },
@@ -145,12 +148,43 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                     Toast.show("Could not trim the recording")
                     return
                 }
+                ClickLog.copy(from: source, to: dest, start: start.seconds, end: end.seconds)
                 self.url = dest
                 self.changed = true
                 self.playerView.player = AVPlayer(url: dest)
                 Toast.show("Trimmed")
             }
         }
+    }
+
+    private var studioSheet: NSWindow?
+
+    /// Auto-zoom, background and format: rendered into a new file that replaces this one in the editor.
+    private func studio() {
+        let source = url
+        let hasClicks = !ClickLog.load(for: source).isEmpty
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 340), styleMask: [.titled], backing: .buffered, defer: false)
+        var options = StudioOptions()
+        options.autoZoom = hasClicks
+        sheet.contentView = NSHostingView(rootView: StudioView(options: options, hasClicks: hasClicks, export: { [weak self] o in
+            guard let self else { return }
+            let dest = source.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
+            Task { @MainActor in
+                let ok = await Studio.export(source, options: o, to: dest)
+                if let s = self.studioSheet { self.window.endSheet(s) }
+                self.studioSheet = nil
+                guard ok else { Toast.show("Could not render the recording"); return }
+                self.url = dest
+                self.changed = true
+                self.playerView.player = AVPlayer(url: dest)
+                self.playerView.player?.play()
+                Toast.show("Studio version ready — Save or Copy it")
+            }
+        }, cancel: { [weak self] in
+            if let self, let s = self.studioSheet { self.window.endSheet(s); self.studioSheet = nil }
+        }))
+        studioSheet = sheet
+        window.beginSheet(sheet)
     }
 
     private func copy() {

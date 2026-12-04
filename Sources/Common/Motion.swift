@@ -47,7 +47,7 @@ public enum Toast {
 
     public static func show(_ text: String) {
         panel?.orderOut(nil)
-        let label = NSTextField(labelWithString: text)
+        let label = NSTextField(labelWithString: tr(text))
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .labelColor
         label.sizeToFit()
