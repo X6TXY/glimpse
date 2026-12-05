@@ -11,14 +11,17 @@ public struct Shortcut: Equatable {
         self.modifiers = modifiers
     }
 
-    /// Nil unless the event carries ⌘, ⌃ or ⌥ and a known key.
+    /// macOS 15 silently ignores global shortcuts whose only modifiers are ⌥ or ⌥⇧, so ⌘ or ⌃ is required.
+    public var isUsable: Bool { modifiers & (HotKey.cmd | HotKey.control) != 0 }
+
+    /// Nil unless the event carries ⌘ or ⌃ and a known key.
     public init?(event: NSEvent) {
         let f = event.modifierFlags
         var m = 0
         if f.contains(.command) { m |= HotKey.cmd }
         if f.contains(.option) { m |= HotKey.option }
         if f.contains(.control) { m |= HotKey.control }
-        guard m != 0, Shortcut.names[Int(event.keyCode)] != nil else { return nil }
+        guard m & (HotKey.cmd | HotKey.control) != 0, Shortcut.names[Int(event.keyCode)] != nil else { return nil }
         if f.contains(.shift) { m |= HotKey.shift }
         self.init(keyCode: Int(event.keyCode), modifiers: m)
     }
@@ -72,7 +75,11 @@ public final class Shortcuts: ObservableObject {
         var s = fallback
         if let raw = UserDefaults.standard.string(forKey: "shortcut." + id) {
             let parts = raw.split(separator: ",").compactMap { Int($0) }
-            if parts.count == 2 { s = Shortcut(keyCode: parts[0], modifiers: parts[1]) }
+            if parts.count == 2 {
+                let saved = Shortcut(keyCode: parts[0], modifiers: parts[1])
+                // Older ⌥⇧ shortcuts no longer fire on macOS 15; fall back to the default.
+                if saved.isUsable { s = saved } else { UserDefaults.standard.removeObject(forKey: "shortcut." + id) }
+            }
         }
         bind(id, s, handler)
     }
@@ -126,7 +133,7 @@ struct RecorderButton: View {
                 shortcuts.set(s, for: id)
                 stop()
             } else {
-                NSSound.beep() // needs ⌘, ⌃ or ⌥
+                NSSound.beep() // needs ⌘ or ⌃
             }
             return nil
         }
@@ -157,7 +164,7 @@ struct SettingsView: View {
                     .opacity(shortcuts.current[action.id] == action.fallback ? 0.25 : 0.8)
                 }
             }
-            Text("Click a shortcut, then press the new keys. Esc cancels. Shortcuts need ⌘, ⌃ or ⌥.")
+            Text("Click a shortcut, then press the new keys. Esc cancels. Shortcuts need ⌘ or ⌃ (macOS ignores ⌥-only ones).")
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
         }
         .padding(20)

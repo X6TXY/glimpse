@@ -59,7 +59,7 @@
 "Clear All" = "Очистить всё";
 "Clear History (keeps pinned)" = "Очистить историю (кроме закреплённых)";
 "Clear clipboard history?" = "Очистить историю буфера?";
-"Click a shortcut, then press the new keys. Esc cancels. Shortcuts need ⌘, ⌃ or ⌥." = "Нажмите на сочетание, затем новые клавиши. Esc — отмена. Нужны ⌘, ⌃ или ⌥.";
+"Click a shortcut, then press the new keys. Esc cancels. Shortcuts need ⌘ or ⌃ (macOS ignores ⌥-only ones)." = "Нажмите на сочетание, затем новые клавиши. Esc — отмена. Нужен ⌘ или ⌃ (сочетания только с ⌥ macOS не пропускает).";
 "Click an app to save its copies again" = "Нажмите на приложение, чтобы снова сохранять из него";
 "Close" = "Закрыть";
 "Close All" = "Закрыть все";

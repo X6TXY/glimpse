@@ -194,9 +194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Global shortcuts, rebindable in Settings. Defaults: ⇧⌘S for area, ⌥⇧2…6 for the rest.
+    /// Global shortcuts, rebindable in Settings. Defaults: ⇧⌘S for area, ⌥⇧⌘2…6 for the rest.
     private func registerShortcuts() {
-        let mods = HotKey.option | HotKey.shift
+        // ⌥⇧⌘ + digit: macOS 15 drops global shortcuts that use only ⌥ or ⌥⇧.
+        let mods = HotKey.option | HotKey.shift | HotKey.cmd
         let s = Shortcuts.shared
         s.register(id: "area", title: "Capture Area", default: Shortcut(keyCode: 1, modifiers: HotKey.cmd | HotKey.shift)) { [weak self] in self?.capture(.area) }
         s.register(id: "window", title: "Capture Window", default: Shortcut(keyCode: 19, modifiers: mods)) { [weak self] in self?.capture(.window) }

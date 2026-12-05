@@ -86,6 +86,7 @@ private final class ThumbCache {
 private struct HistoryCell: View {
     let entry: CaptureHistory.Entry
     let url: URL
+    var onOpen: () -> Void = {}
     @State private var image: NSImage?
     @State private var hovered = false
 
@@ -109,7 +110,7 @@ private struct HistoryCell: View {
         .onHover { hovered = $0 }
         .animation(.hover, value: hovered)
         .task(id: url) { image = await ThumbCache.shared.image(for: url, video: entry.video) }
-        .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+        .overlay { FileDragSource(url: url, preview: image ?? NSImage(), onDoubleClick: onOpen) }
     }
 }
 
@@ -145,8 +146,7 @@ struct HistoryView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 14)], spacing: 14) {
                         ForEach(items) { e in
                             let url = history.url(e)
-                            HistoryCell(entry: e, url: url)
-                                .onTapGesture(count: 2) { open(url, e.video) }
+                            HistoryCell(entry: e, url: url) { open(url, e.video) }
                                 .contextMenu {
                                     Button("Open in Capture List") { open(url, e.video) }
                                     Button("Copy") {

@@ -86,11 +86,11 @@ Everything is in the menu-bar menu; the global shortcuts can be changed in **Set
 | Shortcut | Action |
 | --- | --- |
 | ⇧⌘S | Capture area |
-| ⌥⇧2 | Capture window |
-| ⌥⇧3 | Capture fullscreen |
-| ⌥⇧4 | Capture text (OCR) |
-| ⌥⇧5 | Record screen / stop recording |
-| ⌥⇧6 | Capture previous area |
+| ⌥⇧⌘2 | Capture window |
+| ⌥⇧⌘3 | Capture fullscreen |
+| ⌥⇧⌘4 | Capture text (OCR) |
+| ⌥⇧⌘5 | Record screen / stop recording |
+| ⌥⇧⌘6 | Capture previous area |
 
 ⇧⌘S is "Save As…" in many apps — rebind it if that gets in your way.
 
@@ -156,7 +156,7 @@ drag its corner knob to resize it. Pixelate and blur work across the combined im
 
 ## Recording
 
-Press ⌥⇧5 and pick an area. The menu-bar icon becomes a red stop button with a timer — click it (or press ⌥⇧5 again)
+Press ⌥⇧⌘5 and pick an area. The menu-bar icon becomes a red stop button with a timer — click it (or press ⌥⇧⌘5 again)
 to stop. The recording appears in the capture list.
 
 Options live in **Recording Options** in the menu:
@@ -181,9 +181,9 @@ Options live in **Recording Options** in the menu:
 
 ## New in 0.3
 
-- **All-in-One (⌥⇧1):** one panel with every mode, plus a locked aspect ratio (1:1, 4:3, 16:9, 9:16) or a fixed
+- **All-in-One (⌥⇧⌘1):** one panel with every mode, plus a locked aspect ratio (1:1, 4:3, 16:9, 9:16) or a fixed
   pixel size for the next area selection. ⇧ while dragging forces a square.
-- **Scrolling capture (⌥⇧7):** select an area, scroll (or turn on auto-scroll), click Done — the frames are stitched
+- **Scrolling capture (⌥⇧⌘7):** select an area, scroll (or turn on auto-scroll), click Done — the frames are stitched
   into one tall image; sticky headers and footers are kept once.
 - **Window screenshots:** shadow on/off and an optional background (Capture Options).
 - **Crosshair guides** and **freeze screen** while selecting (Capture Options).

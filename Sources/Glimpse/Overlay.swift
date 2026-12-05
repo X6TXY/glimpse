@@ -121,8 +121,9 @@ struct OverlayView: View {
                         }
                     }
                 }
-                .onDrag { NSItemProvider(contentsOf: item.url) ?? NSItemProvider() }
-                .onTapGesture(count: 2) { actions(.edit) }
+                // Native AppKit drag: browsers (Basecamp, Slack web, Gmail…) need a plain file URL, which the
+                // SwiftUI file promise from .onDrag doesn't give them.
+                .overlay { FileDragSource(url: item.url, preview: item.image, onDoubleClick: { actions(.edit) }) }
                 // Drop another screenshot here to combine the two in the editor.
                 .onDrop(of: [.fileURL], isTargeted: item.isVideo ? nil : $dropTarget) { providers in
                     guard !item.isVideo else { return false }
@@ -576,5 +577,75 @@ enum PinWindow {
         guard let window else { return }
         locked.removeAll { $0 === window }
         Motion.run(0.14, Motion.easeOutQuad, { window.animator().alphaValue = 0 }) { window.orderOut(nil) }
+    }
+}
+
+
+// MARK: - Dragging a capture out
+
+/// Drags the capture's file like Finder does (public.file-url + the image itself), under a readable name.
+/// Also handles the double-click that opens the editor, since it sits on top of the picture.
+struct FileDragSource: NSViewRepresentable {
+    let url: URL
+    let preview: NSImage
+    let onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> DragSourceView { DragSourceView() }
+
+    func updateNSView(_ view: DragSourceView, context: Context) {
+        view.url = url
+        view.preview = preview
+        view.onDoubleClick = onDoubleClick
+    }
+}
+
+final class DragSourceView: NSView, NSDraggingSource {
+    var url: URL?
+    var preview: NSImage?
+    var onDoubleClick: () -> Void = {}
+    private var downAt: NSPoint?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { onDoubleClick(); return }
+        downAt = event.locationInWindow
+    }
+
+    override func mouseUp(with event: NSEvent) { downAt = nil }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = downAt, let url else { return }
+        let p = event.locationInWindow
+        guard hypot(p.x - start.x, p.y - start.y) > 3 else { return }
+        downAt = nil
+        let file = DragSourceView.namedCopy(of: url)
+        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+        // A small picture under the pointer, sized like the card's image.
+        let size = bounds.size
+        let frame = NSRect(x: 0, y: 0, width: size.width, height: size.height)
+        item.setDraggingFrame(frame, contents: preview)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? .copy : [.copy, .generic]
+    }
+
+    /// Temp files are named by UUID; give the dropped file a name people recognise, e.g. "Screenshot 2026-12-05 at 14.03.12.png".
+    static func namedCopy(of url: URL) -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Glimpse Drag", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let date = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let video = ["mp4", "mov", "gif"].contains(url.pathExtension.lowercased())
+        let name = (video ? "Recording " : "Screenshot ") + f.string(from: date) + "." + url.pathExtension
+        let dest = dir.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: dest)
+        if (try? FileManager.default.linkItem(at: url, to: dest)) == nil {
+            guard (try? FileManager.default.copyItem(at: url, to: dest)) != nil else { return url }
+        }
+        return dest
     }
 }
